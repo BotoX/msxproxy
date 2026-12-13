@@ -109,7 +109,9 @@ flowchart TD
 |---|---|
 | `conf.d/webmail.conf` | Virtual hosts (`webmail`, `autoconfig`, `autodiscover`), Exchange upstreams (`ntlm` + `ip_hash`), active health checker, Autodiscover XML body filter, `@activesync_enroll`, `/status`, `/metrics`, and `/metrics/mailproxy` |
 | `lua/msxauth.lua` | Core access handler for ActiveSync, EWS, MAPI, RPC, and Autodiscover (Bearer, Basic, NTLM, AES-encrypted `auth_cache`, ACR routing) |
-| `lua/owaauth.lua` | OWA / ECP browser handler using `lua-resty-openidc` (Authorization Code + PKCE, encrypted server-side SHM sessions, clean logout) |
+| `lua/owaauth.lua` | OWA / ECP browser handler using `lua-resty-openidc` (Authorization Code + PKCE, encrypted server-side SHM sessions, `/owa/slo-status` dispatch, clean logout) |
+| `lua/owalogout.lua` | Streaming response filter rewriting OWA's `CloseWindowOnLogout` flag so clicking Sign Out navigates to `/owa/logout` |
+| `lua/owaslo.lua` | OIDC Back-Channel Logout 1.0 handler (`/owa/backchannel-logout`), `owa_revoked` shared-dict revocation store, `/owa/slo-status` check, and streaming `<script>` injector for `/owa/slo-watch.js` |
 | `lua/keycloak.lua` | Direct Grant (ROPC) HTTP client with `X-Forwarded-For` forwarding, ActiveSync `DeviceId`/`DeviceType` parameters, and CrowdSec block detection |
 | `lua/s4u2api.lua` | Keepalive TCP netstrings client requesting Kerberos Negotiate tokens from `s4u2api` |
 | `lua/authorization.lua` | `Authorization` header parser (Basic, Bearer, NTLM, Negotiate) |
@@ -117,6 +119,7 @@ flowchart TD
 | `lua/netstrings.lua` | Netstrings encoder/decoder shared with `s4u2api` |
 | `lua/metrics.lua` | Zero-dependency Prometheus text exporter backed by `ngx.shared.metrics` |
 | `html/activesync_enroll_complete.html` | Static completion page shown after ActiveSync DeviceID enrollment |
+| `html/owa_slo_watch.js` | Lightweight client-side session watcher injected into `/owa/` HTML; polls `/owa/slo-status` on tab focus/visibility and every 5s while visible to immediately hide cached mail and redirect on back-channel logout |
 | `www/autoconfig/mail/config-v1.1.xml` | Mozilla Thunderbird Autoconfig XML served on the `autoconfig` vhost |
 
 The top-level `http {}` include snippet (`lua_shared_dict` zones, trusted CA bundle, `lua_package_path`, and `include conf.d/*.conf`) lives at [`../deploy/openresty/msxproxy-http.conf`](../deploy/openresty/msxproxy-http.conf).
@@ -134,6 +137,15 @@ After editing `webmail.conf`, any Lua file in `openresty/lua/`, `/etc/msxproxy/c
 
 Static files in `openresty/html/` and `openresty/www/autoconfig/` are read directly from disk and take effect immediately without reloading.
 
+### OWA Back-Channel Single Logout (SLO)
+
+To automatically log out open OWA tabs when a user signs out on Keycloak (e.g. via the Keycloak Account Console or admin session revocation), configure the OWA OIDC client in Keycloak (**Settings → Logout settings**):
+
+- **Backchannel logout URL:** `https://webmail.example.org/owa/backchannel-logout`
+- **Backchannel logout session required:** `ON`
+
+Keycloak `POST`s a signed `logout_token` JWT to `/owa/backchannel-logout`, which `owaslo.lua` verifies against Keycloak's JWKS and records in `lua_shared_dict owa_revoked` (default TTL 12h, configurable via `oidc.owa.slo_revocation_ttl`). Open OWA tabs poll `/owa/slo-status` via `/owa/slo-watch.js` (immediately on tab focus/visibility and every 5s while visible) and immediately hide cached content and redirect to `/owa/` once revoked.
+
 ---
 
 ## Operational Endpoints & Prometheus Metrics
@@ -147,6 +159,7 @@ All operational endpoints on the `webmail` vhost are restricted to the internal 
   - `msxproxy_ratelimit_bans_total`
   - `msxproxy_crowdsec_blocks_total{type}`
   - `msxproxy_s4u2api_requests_total{result}`
+  - `msxproxy_owa_slo_total{result}`
 - `GET /metrics/mailproxy` — Reverse-proxied `mailproxy` Prometheus metrics (`http://127.0.0.1:9101/metrics`) over HTTPS.
 
 ---

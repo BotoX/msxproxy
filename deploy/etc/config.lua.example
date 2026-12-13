@@ -35,6 +35,9 @@ return {
             logout_path    = "/owa/logout",
             -- Random 32-byte secret for lua-resty-session: openssl rand -hex 32
             session_secret = "CHANGE_ME",
+            -- Optional: how long (seconds) back-channel logout revocations are kept
+            -- in `lua_shared_dict owa_revoked` (default: 43200 = 12 hours).
+            -- slo_revocation_ttl = 12 * 3600,
         },
     },
 

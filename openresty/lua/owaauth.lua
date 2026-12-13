@@ -5,6 +5,7 @@ local s4u2api = require("s4u2api")
 local config = require("config")
 local metrics = require("metrics")
 local owalogout = require("owalogout")
+local owaslo = require("owaslo")
 
 local owa_cfg = config.oidc.owa
 local issuer  = config.oidc.local_issuer:gsub("/+$", "")
@@ -37,6 +38,11 @@ local session_opts = {
     prefix = "owa",
     zone = "sessions"
 }
+
+if ngx.var.uri == "/owa/slo-status" then
+    return owaslo.handle_slo_status(opts, session_opts)
+end
+
 local res, err, _, session = resty_openidc.authenticate(opts, nil, nil, session_opts)
 
 if err then
@@ -49,6 +55,12 @@ end
 
 local jwt_obj = resty_jwt:load_jwt(res.access_token)
 local claims = jwt_obj.payload
+
+if owaslo.is_revoked(claims) then
+    metrics.inc("msxproxy_auth_total", { method = "owa", result = "slo_revoked" })
+    return owaslo.reject_revoked_session(session)
+end
+
 local upn = claims.krb5_principal
 
 if not upn then
@@ -68,3 +80,4 @@ else
 end
 
 owalogout.prepare_request()
+owaslo.prepare_request()

@@ -22,6 +22,7 @@ local HELP = {
     msxproxy_ratelimit_bans_total   = { type = "counter", help = "Total IP bans triggered by the OpenResty rate limiter." },
     msxproxy_crowdsec_blocks_total  = { type = "counter", help = "Total CrowdSec ban/CAPTCHA responses received from Keycloak." },
     msxproxy_s4u2api_requests_total = { type = "counter", help = "Total Kerberos impersonation requests sent to s4u2api." },
+    msxproxy_owa_slo_total          = { type = "counter", help = "Total OWA OIDC Back-Channel Logout requests handled." },
 }
 
 local function format_labels(labels)

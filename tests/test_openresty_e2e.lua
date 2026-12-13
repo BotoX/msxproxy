@@ -87,6 +87,12 @@ local function make_shared_dict()
         store[k] = { val = v, flags = flags or 0, exp = (ttl and ttl > 0) and (fake_now + ttl) or nil }
         return true, nil, false
     end
+    function dict:add(k, v, ttl, flags)
+        if self:get(k) ~= nil then
+            return false, "exists", false
+        end
+        return self:set(k, v, ttl, flags)
+    end
     function dict:incr(k, delta, init, init_ttl)
         local cur = self:get(k)
         if cur == nil then
@@ -122,12 +128,18 @@ local function make_ngx(vars)
     local body_chunks = {}
     local exited_code = nil
     local exec_target = nil
+    local redirect_target = nil
     local uri_args = vars._uri_args or {}
+    local post_args = vars._post_args or {}
+    local method = vars._method or "GET"
 
     local n
     n = {
         ERR = 4, WARN = 5, INFO = 7, ALERT = 2, CRIT = 2,
-        HTTP_OK = 200, HTTP_BAD_REQUEST = 400, HTTP_INTERNAL_SERVER_ERROR = 500,
+        HTTP_OK = 200, HTTP_NO_CONTENT = 204, HTTP_MOVED_TEMPORARILY = 302,
+        HTTP_BAD_REQUEST = 400, HTTP_UNAUTHORIZED = 401,
+        HTTP_NOT_ALLOWED = 405, HTTP_INTERNAL_SERVER_ERROR = 500,
+        HTTP_SERVICE_UNAVAILABLE = 503,
         status = 200,
         var = vars,
         ctx = {},
@@ -149,16 +161,26 @@ local function make_ngx(vars)
             exec_target = target
             error({ tag = EXIT_TAG, exec = target })
         end,
+        redirect = function(target, status)
+            redirect_target = target
+            exited_code = status or 302
+            n.status = exited_code
+            error({ tag = EXIT_TAG, redirect = target, code = exited_code })
+        end,
         req = {
             set_header = function(k, v) req_headers[k] = v end,
             clear_header = function(k) cleared_req_headers[k] = true; req_headers[k] = nil end,
             get_headers = function() return req_headers end,
             get_uri_args = function() return uri_args end,
+            get_method = function() return method end,
+            read_body = function() end,
+            get_post_args = function() return post_args, nil end,
         },
         _state = function()
             return {
                 exited = exited_code,
                 exec_target = exec_target,
+                redirect_target = redirect_target,
                 status = n.status,
                 ctx = n.ctx,
                 resp_headers = resp_headers,
@@ -176,6 +198,7 @@ _G._TEST_SHARED = {
     auth_failures = make_shared_dict(),
     metrics       = make_shared_dict(),
     locks         = make_shared_dict(),
+    owa_revoked   = make_shared_dict(),
 }
 _G.ngx = make_ngx({})
 
@@ -278,9 +301,13 @@ package.loaded["resty.jwt"] = {
 
 local mock_bearer_verify = nil
 local mock_owa_auth = nil
+local mock_discovery_doc = { issuer = "https://login.uni-graz.at/auth/realms/UniGraz" }
+local mock_jwt_verify = nil
 package.loaded["resty.openidc"] = {
     bearer_jwt_verify = function(opts) return mock_bearer_verify(opts) end,
     authenticate = function(opts, target, unauth, sess_opts) return mock_owa_auth(opts, sess_opts) end,
+    get_discovery_doc = function(opts) return mock_discovery_doc, nil end,
+    jwt_verify = function(tok, opts) return mock_jwt_verify(tok, opts) end,
 }
 
 local msxauth_chunk = assert(loadfile(root .. "/openresty/lua/msxauth.lua"))
@@ -650,6 +677,288 @@ do
         st_ews.exited == 403 and st_ews.exec_target == nil and #imp_ews == 0)
 
     package.loaded["config"].activesync_enroll = nil
+end
+
+-- ── 9. OWA OIDC Back-Channel Logout (owaslo.lua + owaauth.lua) ───────────────
+do
+    _G._TEST_SHARED.owa_revoked:_clear()
+    local owaslo = require("owaslo")
+    local slo_chunk = function() return owaslo.handle_backchannel_logout() end
+    local LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
+    local ISS = "https://login.uni-graz.at/auth/realms/UniGraz"
+    local CID = "https_webmail.uni-graz.at"
+
+    local function post_slo(token, extra)
+        local vars = {
+            _method = "POST",
+            _req_headers = { ["content-type"] = "application/x-www-form-urlencoded; charset=UTF-8" },
+            _post_args = token ~= nil and { logout_token = token } or {},
+        }
+        if extra then
+            for k, v in pairs(extra) do vars[k] = v end
+        end
+        return run_script(slo_chunk, vars)
+    end
+
+    -- 9a. Method & Content-Type & body validation
+    local st_get = run_script(slo_chunk, { _method = "GET" })
+    check("backchannel-logout rejects GET with 405 and Cache-Control: no-store",
+        st_get.exited == 405
+        and st_get.resp_headers["Allow"] == "POST"
+        and st_get.resp_headers["Cache-Control"] == "no-store")
+
+    local st_ct = post_slo("tok", { _req_headers = { ["content-type"] = "application/json" } })
+    check("backchannel-logout rejects non-form content-type with 400", st_ct.exited == 400)
+
+    local st_missing = post_slo(nil)
+    check("backchannel-logout rejects missing logout_token with 400", st_missing.exited == 400)
+
+    -- 9b. Signature failure & spec claim validation
+    mock_jwt_verify = function() return nil, "invalid signature" end
+    check("backchannel-logout rejects bad JWT signature with 400", post_slo("bad.jwt").exited == 400)
+
+    -- nonce MUST NOT be present (prevents ID token replay)
+    mock_jwt_verify = function()
+        return { iss = ISS, aud = CID, iat = fake_now, jti = "jti-nonce", nonce = "abc",
+                 sid = "sess-bad", events = { [LOGOUT_EVENT] = {} } }, nil
+    end
+    check("backchannel-logout rejects logout_token containing nonce", post_slo("tok").exited == 400)
+
+    -- Missing backchannel-logout event
+    mock_jwt_verify = function()
+        return { iss = ISS, aud = CID, iat = fake_now, jti = "jti-noev", sid = "sess-bad", events = {} }, nil
+    end
+    check("backchannel-logout rejects missing events member", post_slo("tok").exited == 400)
+
+    -- Issuer mismatch
+    mock_jwt_verify = function()
+        return { iss = "https://evil.example/realms/x", aud = CID, iat = fake_now, jti = "jti-iss",
+                 sid = "sess-bad", events = { [LOGOUT_EVENT] = {} } }, nil
+    end
+    check("backchannel-logout rejects issuer mismatch", post_slo("tok").exited == 400)
+
+    -- Audience mismatch
+    mock_jwt_verify = function()
+        return { iss = ISS, aud = "other-client", iat = fake_now, jti = "jti-aud",
+                 sid = "sess-bad", events = { [LOGOUT_EVENT] = {} } }, nil
+    end
+    check("backchannel-logout rejects audience mismatch", post_slo("tok").exited == 400)
+
+    -- Missing both sid and sub
+    mock_jwt_verify = function()
+        return { iss = ISS, aud = CID, iat = fake_now, jti = "jti-nosub",
+                 events = { [LOGOUT_EVENT] = {} } }, nil
+    end
+    check("backchannel-logout rejects token with neither sid nor sub", post_slo("tok").exited == 400)
+
+    -- Too old iat
+    mock_jwt_verify = function()
+        return { iss = ISS, aud = CID, iat = fake_now - 600, jti = "jti-old",
+                 sid = "sess-bad", events = { [LOGOUT_EVENT] = {} } }, nil
+    end
+    check("backchannel-logout rejects stale logout_token", post_slo("tok").exited == 400)
+
+    -- 9c. Valid sid logout_token (with array aud) -> 200 OK & jti replay rejected
+    mock_jwt_verify = function()
+        return {
+            iss = ISS,
+            aud = { "other", CID },
+            iat = fake_now,
+            jti = "jti-sid-1",
+            sub = "user-carol",
+            sid = "sess-1",
+            events = { [LOGOUT_EVENT] = {} },
+        }, nil
+    end
+    local st_ok = post_slo("valid.sid.jwt")
+    check("backchannel-logout accepts valid sid logout_token with 200 and no-store",
+        st_ok.exited == 200 and st_ok.resp_headers["Cache-Control"] == "no-store")
+
+    local st_replay = post_slo("valid.sid.jwt")
+    check("backchannel-logout rejects replayed jti with 400", st_replay.exited == 400)
+
+    -- 9d. owaauth.lua enforces sid revocation on pinned browser navigation (302 + Connection: close + session:destroy)
+    local destroyed_count = 0
+    local mock_session = { destroy = function() destroyed_count = destroyed_count + 1 end }
+    mock_owa_auth = function() return { access_token = "owa.tok" }, nil, nil, mock_session end
+    mock_jwt_loaded = {
+        valid = true,
+        payload = { krb5_principal = "carol@UNI.AT", sub = "user-carol", sid = "sess-1", iat = fake_now - 10 },
+    }
+    local st_nav, imp_nav = run_script(owaauth_chunk, {
+        ntlm_pinned_owa_upstream = "150",
+        uri = "/owa/",
+        request_uri = "/owa/",
+        _method = "GET",
+        _req_headers = { ["sec-fetch-mode"] = "navigate", ["accept"] = "text/html" },
+    })
+    check("owaauth destroys revoked sid session, closes pinned conn, and redirects browser navigation",
+        st_nav.exited == 302
+        and st_nav.redirect_target == "/owa/"
+        and st_nav.resp_headers["Connection"] == "close"
+        and st_nav.resp_headers["Cache-Control"] == "no-store"
+        and destroyed_count == 1
+        and #imp_nav == 0)
+
+    -- 9e. owaauth.lua returns 401 + Connection: close for OWA background XHR on revoked session
+    local st_xhr, imp_xhr = run_script(owaauth_chunk, {
+        ntlm_pinned_owa_upstream = "150",
+        uri = "/owa/service.svc",
+        request_uri = "/owa/service.svc?action=FindItem",
+        _method = "POST",
+        _req_headers = { ["sec-fetch-mode"] = "cors" },
+    })
+    check("owaauth returns 401 and closes conn on revoked OWA XHR request",
+        st_xhr.exited == 401
+        and st_xhr.resp_headers["Connection"] == "close"
+        and destroyed_count == 2
+        and #imp_xhr == 0)
+
+    -- 9f. Different sid for the SAME user is NOT affected by sid-specific logout
+    mock_jwt_loaded = {
+        valid = true,
+        payload = { krb5_principal = "carol@UNI.AT", sub = "user-carol", sid = "sess-2", iat = fake_now - 10 },
+    }
+    local st_other_sid, imp_other_sid = run_script(owaauth_chunk, { ntlm_pinned_owa_upstream = "" })
+    check("owaauth allows unaffected sid for same sub after sid-specific logout",
+        st_other_sid.exited == nil and #imp_other_sid == 1)
+
+    -- 9g. Sub-wide logout (no sid): revokes older sessions, allows newly-issued sessions
+    mock_jwt_verify = function()
+        return {
+            iss = ISS,
+            aud = CID,
+            iat = fake_now,
+            jti = "jti-sub-1",
+            sub = "user-carol",
+            events = { [LOGOUT_EVENT] = {} },
+        }, nil
+    end
+    check("backchannel-logout accepts sub-only logout_token with 200", post_slo("valid.sub.jwt").exited == 200)
+
+    -- Session issued before sub revocation -> rejected
+    mock_jwt_loaded = {
+        valid = true,
+        payload = { krb5_principal = "carol@UNI.AT", sub = "user-carol", sid = "sess-2", iat = fake_now - 5 },
+    }
+    local st_sub_old = run_script(owaauth_chunk, {
+        ntlm_pinned_owa_upstream = "",
+        uri = "/owa/",
+        request_uri = "/owa/",
+        _method = "GET",
+        _req_headers = { ["accept"] = "text/html" },
+    })
+    check("owaauth rejects older session after sub-wide logout",
+        st_sub_old.exited == 302 and destroyed_count == 3)
+
+    -- Brand-new login issued AFTER sub revocation -> allowed
+    mock_jwt_loaded = {
+        valid = true,
+        payload = { krb5_principal = "carol@UNI.AT", sub = "user-carol", sid = "sess-3", iat = fake_now + 1 },
+    }
+    local st_sub_new, imp_sub_new = run_script(owaauth_chunk, { ntlm_pinned_owa_upstream = "" })
+    check("owaauth allows new session issued after sub-wide logout",
+        st_sub_new.exited == nil and #imp_sub_new == 1)
+
+    -- 9h. /owa/slo-status endpoint (dispatched directly from owaauth.lua)
+    local function run_slo_status(method)
+        return run_script(owaauth_chunk, { uri = "/owa/slo-status", _method = method })
+    end
+
+    -- Valid session -> 204 No Content (never calls s4u2api)
+    local st_s_ok, imp_s_ok = run_slo_status("GET")
+    check("slo-status returns 204 for valid active session",
+        st_s_ok.exited == 204
+        and st_s_ok.resp_headers["Cache-Control"] == "no-store"
+        and #imp_s_ok == 0)
+
+    -- Revoked session -> destroys session, 401 + Connection: close
+    mock_jwt_loaded = {
+        valid = true,
+        payload = { krb5_principal = "carol@UNI.AT", sub = "user-carol", sid = "sess-1", iat = fake_now - 10 },
+    }
+    local st_s_rev, imp_s_rev = run_slo_status("GET")
+    check("slo-status returns 401, closes conn, and destroys revoked session",
+        st_s_rev.exited == 401
+        and st_s_rev.resp_headers["Connection"] == "close"
+        and destroyed_count == 4
+        and #imp_s_rev == 0)
+
+    -- Unauthenticated -> 401
+    mock_owa_auth = function() return nil, "unauthorized" end
+    local st_s_unauth = run_slo_status("GET")
+    check("slo-status returns 401 when unauthenticated", st_s_unauth.exited == 401)
+
+    -- POST -> 405
+    local st_s_post = run_slo_status("POST")
+    check("slo-status rejects POST with 405", st_s_post.exited == 405)
+
+    -- 9i. HTML shell injection of /owa/slo-watch.js
+    mock_owa_auth = function() return { access_token = "owa.tok" }, nil, nil, mock_session end
+    mock_jwt_loaded = {
+        valid = true,
+        payload = { krb5_principal = "carol@UNI.AT", sub = "user-carol", sid = "sess-3", iat = fake_now + 1 },
+    }
+    local st_shell = run_script(owaauth_chunk, {
+        ntlm_pinned_owa_upstream = "",
+        uri = "/owa/",
+        _req_headers = { ["Accept-Encoding"] = "gzip" },
+    })
+    check("owaauth flags /owa/ for slo-watch.js injection & clears Accept-Encoding",
+        st_shell.exited == nil
+        and st_shell.ctx.owa_inject_slo_watch == true
+        and st_shell.cleared_req_headers["Accept-Encoding"] == true)
+
+    check("should_inject_watch matches explicit-logon /owa/shared@uni-graz.at/ and /ecp/",
+        owaslo.should_inject_watch("/owa/shared@uni-graz.at/") == true
+        and owaslo.should_inject_watch("/ecp/") == true
+        and owaslo.should_inject_watch("/owa/service.svc") == false
+        and owaslo.should_inject_watch("/owa/prem/15.1.2507.71/scripts/boot.js") == false)
+
+    -- header_filter clears content_length on uncompressed 200 text/html, disables on gzip/json
+    local saved_ngx = _G.ngx
+    _G.ngx = {
+        status = 200,
+        ctx = { owa_inject_slo_watch = true },
+        header = { ["Content-Type"] = "text/html; charset=utf-8", content_length = "201262", etag = '"abc"' },
+    }
+    owaslo.header_filter()
+    check("owaslo.header_filter keeps flag and clears content_length/etag on 200 text/html",
+        _G.ngx.ctx.owa_inject_slo_watch == true
+        and _G.ngx.header.content_length == nil
+        and _G.ngx.header.etag == nil)
+
+    _G.ngx = {
+        status = 200,
+        ctx = { owa_inject_slo_watch = true },
+        header = { ["Content-Type"] = "text/html; charset=utf-8", ["Content-Encoding"] = "gzip", content_length = "500" },
+    }
+    owaslo.header_filter()
+    check("owaslo.header_filter disables injection on gzipped response",
+        _G.ngx.ctx.owa_inject_slo_watch == false and _G.ngx.header.content_length == "500")
+
+    -- body_filter injects <script src="/owa/slo-watch.js" defer></script> across every 2-chunk split boundary
+    local html = '<!DOCTYPE html><html><head><title>OWA</title></head><body>ok</head></body></html>'
+    local html_expected = '<!DOCTYPE html><html><head><title>OWA</title><script src="/owa/slo-watch.js" defer></script></head><body>ok</head></body></html>'
+    local all_html_splits_ok = true
+    for split = 1, #html - 1 do
+        local ctx = { owa_inject_slo_watch = true }
+        local out = {}
+        local chunks = { html:sub(1, split), html:sub(split + 1) }
+        for i = 1, #chunks do
+            _G.ngx = { ctx = ctx, arg = { chunks[i], i == #chunks } }
+            owaslo.body_filter()
+            if _G.ngx.arg[1] and _G.ngx.arg[1] ~= "" then
+                table.insert(out, _G.ngx.arg[1])
+            end
+        end
+        if table.concat(out) ~= html_expected then
+            all_html_splits_ok = false
+            break
+        end
+    end
+    _G.ngx = saved_ngx
+    check("owaslo.body_filter injects slo-watch.js once across every 2-chunk split boundary", all_html_splits_ok)
 end
 
 print("\nALL " .. passed .. " OPENRESTY E2E TESTS PASSED!")

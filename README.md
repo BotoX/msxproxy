@@ -112,10 +112,19 @@ sequenceDiagram
         N-->>-U: 200 OK (OWA Content)
     end
 
-    Note over U, N: Logout
+    Note over U, N: RP-Initiated Logout (from OWA)
     U->>N: GET /owa/logout
-    Note over N: resty.openidc: destroy session<br>Clear session cookie
+    Note over N: resty.openidc: destroy session<br>Clear session cookie, close pinned socket
     N-->>U: 302 Redirect to Keycloak logout
+
+    Note over K, U: Back-Channel Single Logout (from Keycloak)
+    K->>N: POST /owa/backchannel-logout (signed logout_token JWT)
+    Note over N: owaslo.lua: verify JWT via JWKS<br>Record sid/sub in owa_revoked shared dict
+    N-->>K: 200 OK (Cache-Control: no-store)
+    U->>N: GET /owa/slo-status (focus / 5s poll via owa_slo_watch.js)
+    Note over N: Destroy session, close pinned socket
+    N-->>U: 401 Unauthorized
+    Note over U: Hide cached OWA UI & redirect to /owa/ (Keycloak login)
 ```
 
 ---
