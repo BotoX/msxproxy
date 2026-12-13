@@ -19,6 +19,9 @@ return {
         -- Local Keycloak realm base URL (no trailing slash)
         local_issuer = "https://login.uni-graz.at/auth/realms/UniGraz",
         audience     = "https_webmail.uni-graz.at",
+        -- Clock-skew tolerance in seconds for JWT iat/nbf/exp validation
+        -- (passed as iat_slack to lua-resty-openidc and used by OWA back-channel logout)
+        leeway       = 60,
 
         -- Direct Grant (ROPC) client used for HTTP Basic Auth
         direct_grant = {

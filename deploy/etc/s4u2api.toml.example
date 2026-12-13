@@ -18,6 +18,8 @@ port = 7777
 [oidc]
 well_known_url = "https://login.uni-graz.at/auth/realms/UniGraz/.well-known/openid-configuration"
 audience       = "https_webmail.uni-graz.at"
+# Clock-skew tolerance in seconds for JWT iat/nbf/exp validation
+leeway         = 60
 
 # ---------------------------------------------------------
 # Valkey / Redis JWT verification cache

@@ -4,7 +4,7 @@ import jwt
 from jwt.exceptions import PyJWTError
 
 from . import config
-from .config import OIDC_WELL_KNOWN_URL, OIDC_AUDIENCE
+from .config import OIDC_WELL_KNOWN_URL, OIDC_AUDIENCE, OIDC_JWT_LEEWAY
 
 logger = logging.getLogger(__name__)
 
@@ -14,11 +14,13 @@ class KeycloakOIDCClient:
         self,
         well_known_url: str,
         audience: str,
-        timeout: float = 5.0
+        timeout: float = 5.0,
+        leeway: int = 60
     ) -> None:
         self.well_known_url = well_known_url
         self.audience = audience
         self.timeout = timeout
+        self.leeway = leeway
 
         self._config: dict[str, any] = {}
         self._jwk_set: jwt.PyJWKSet | None = None
@@ -44,9 +46,11 @@ class KeycloakOIDCClient:
         """Re-read OIDC settings from s4u2api.config and refresh discovery + JWKS atomically."""
         new_url = config.OIDC_WELL_KNOWN_URL
         new_audience = config.OIDC_AUDIENCE
+        new_leeway = config.OIDC_JWT_LEEWAY
         new_cfg, new_jwks = self._fetch_oidc(new_url)
         self.well_known_url = new_url
         self.audience = new_audience
+        self.leeway = new_leeway
         self._config = new_cfg
         self._jwk_set = new_jwks
 
@@ -75,7 +79,8 @@ class KeycloakOIDCClient:
                 algorithms=['RS256'],
                 options={'verify_aud': True},
                 audience=self.audience,
-                issuer=self.issuer
+                issuer=self.issuer,
+                leeway=self.leeway
             )
             return claims
         except PyJWTError as e:
@@ -92,5 +97,6 @@ def claims2principal(claims: dict[str, any]) -> str:
 
 oidc = KeycloakOIDCClient(
     well_known_url=OIDC_WELL_KNOWN_URL,
-    audience=OIDC_AUDIENCE
+    audience=OIDC_AUDIENCE,
+    leeway=OIDC_JWT_LEEWAY
 )

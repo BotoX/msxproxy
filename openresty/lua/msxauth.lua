@@ -34,6 +34,7 @@ local MSX_TENANT_ID      = config.oidc.msx_tenant_id
 local OIDC_MSX           = "https://sts.windows.net/" .. MSX_TENANT_ID .. "/"
 local OIDC_LOCAL         = config.oidc.local_issuer:gsub("/+$", "")
 local OIDC_AUDIENCE      = config.oidc.audience
+local OIDC_LEEWAY        = max(0, tonumber(config.oidc.leeway) or 60)
 local AUTH_CLIENT_ID     = config.oidc.direct_grant.client_id
 local AUTH_CLIENT_SECRET = config.oidc.direct_grant.client_secret
 local AUTH_TIMEOUT       = config.oidc.direct_grant.timeout or 5000
@@ -280,6 +281,7 @@ if auth_method == "bearer" then
             discovery = OIDC_MSX:gsub("/+$", "") .. "/.well-known/openid-configuration",
             token_signing_alg_values_expected = { "RS256" },
             accept_unsupported_alg = false,
+            iat_slack = OIDC_LEEWAY,
             introspection_enable_negative_cache = true,
             cache_segment = "msxauth:msx"
         }
@@ -301,6 +303,7 @@ if auth_method == "bearer" then
             discovery = OIDC_LOCAL:gsub("/+$", "") .. "/.well-known/openid-configuration",
             token_signing_alg_values_expected = { "RS256" },
             accept_unsupported_alg = false,
+            iat_slack = OIDC_LEEWAY,
             introspection_enable_negative_cache = true,
             cache_segment = "msxauth:uni"
         }
@@ -488,6 +491,7 @@ if not cached then
     api_obj = keycloak.authenticate_basic({
         discovery     = OIDC_LOCAL .. "/.well-known/openid-configuration",
         audience      = OIDC_AUDIENCE,
+        leeway        = OIDC_LEEWAY,
         client_id     = AUTH_CLIENT_ID,
         client_secret = AUTH_CLIENT_SECRET,
         cache_segment = "msxauth:uni",

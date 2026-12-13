@@ -8,6 +8,7 @@ from . import config as mp_config
 from .config import (
     OIDC_WELL_KNOWN_URL,
     OIDC_AUDIENCE,
+    OIDC_JWT_LEEWAY,
     AUTH_CLIENT_ID,
     AUTH_CLIENT_SECRET,
     TRUSTED_NETWORKS
@@ -42,13 +43,15 @@ class KeycloakOIDCClient:
         audience: str,
         client_id: str,
         client_secret: str | None = None,
-        timeout: float = 5.0
+        timeout: float = 5.0,
+        leeway: int = 60
     ) -> None:
         self.well_known_url = well_known_url
         self.audience = audience
         self.client_id = client_id
         self.client_secret = client_secret
         self.timeout = timeout
+        self.leeway = leeway
 
         self._config: dict[str, any] = {}
         self._jwk_set: jwt.PyJWKSet | None = None
@@ -91,6 +94,7 @@ class KeycloakOIDCClient:
 
         self.well_known_url = new_url
         self.audience = mp_config.OIDC_AUDIENCE
+        self.leeway = mp_config.OIDC_JWT_LEEWAY
         self.client_id = mp_config.AUTH_CLIENT_ID
         self.client_secret = mp_config.AUTH_CLIENT_SECRET
         self._config = new_cfg
@@ -129,7 +133,8 @@ class KeycloakOIDCClient:
                 algorithms=["RS256"],
                 options={"verify_aud": True},
                 audience=self.audience,
-                issuer=self.issuer
+                issuer=self.issuer,
+                leeway=self.leeway
             )
             return claims
         except PyJWTError as e:
@@ -232,5 +237,6 @@ oidc = KeycloakOIDCClient(
     well_known_url=OIDC_WELL_KNOWN_URL,
     audience=OIDC_AUDIENCE,
     client_id=AUTH_CLIENT_ID,
-    client_secret=AUTH_CLIENT_SECRET
+    client_secret=AUTH_CLIENT_SECRET,
+    leeway=OIDC_JWT_LEEWAY
 )

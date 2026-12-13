@@ -961,4 +961,91 @@ do
     check("owaslo.body_filter injects slo-watch.js once across every 2-chunk split boundary", all_html_splits_ok)
 end
 
+-- ── 10. Unified config.oidc.leeway propagation ───────────────────────────────
+do
+    local cfg = package.loaded["config"]
+    local orig_leeway = cfg.oidc.leeway
+    cfg.oidc.leeway = 45
+
+    local seen_owa_slack = nil
+    mock_owa_auth = function(opts)
+        seen_owa_slack = opts.iat_slack
+        return { access_token = "owa.tok" }, nil, nil, nil
+    end
+    mock_jwt_loaded = {
+        valid = true,
+        payload = { krb5_principal = "alice@UNI.AT", sub = "user-alice", sid = "sess-leeway", iat = 1700000000 },
+    }
+    run_script(owaauth_chunk, { ntlm_pinned_owa_upstream = "" })
+    check("owaauth passes config.oidc.leeway as iat_slack", seen_owa_slack == 45)
+
+    local seen_bearer_slacks = {}
+    mock_bearer_verify = function(opts)
+        table.insert(seen_bearer_slacks, opts.iat_slack)
+        return { krb5_principal = "alice@UNI.AT" }, nil, "tok"
+    end
+    mock_jwt_loaded = { valid = true, payload = { iss = "https://sts.windows.net/" .. cfg.oidc.msx_tenant_id .. "/" } }
+    run_script(msxauth_chunk, { http_authorization = "Bearer msx.tok", remote_addr = "198.51.100.99" })
+    mock_jwt_loaded = { valid = true, payload = { iss = cfg.oidc.local_issuer } }
+    run_script(msxauth_chunk, { http_authorization = "Bearer local.tok", remote_addr = "198.51.100.99" })
+    check("msxauth passes config.oidc.leeway as iat_slack for both Entra and Keycloak Bearer",
+        seen_bearer_slacks[1] == 45 and seen_bearer_slacks[2] == 45)
+
+    local seen_kc_leeway = nil
+    kc_handler = function(kc_cfg)
+        seen_kc_leeway = kc_cfg.leeway
+        return { abort = { code = 401, msg = "nope", exp = 0 } }
+    end
+    run_script(msxauth_chunk, {
+        http_authorization = "Basic " .. encode_base64("leewayuser:pass"),
+        remote_addr = "198.51.100.99",
+    })
+    check("msxauth passes config.oidc.leeway to keycloak.authenticate_basic", seen_kc_leeway == 45)
+
+    local owaslo = require("owaslo")
+    local seen_slo_slack = nil
+    local now = 1700005000
+    mock_jwt_verify = function(_, opts)
+        seen_slo_slack = opts.iat_slack
+        return {
+            iss = cfg.oidc.local_issuer,
+            aud = cfg.oidc.owa.client_id,
+            iat = now + 35, -- within 45s leeway
+            jti = "jti-leeway-ok",
+            sid = "sess-leeway-1",
+            events = { ["http://schemas.openid.net/event/backchannel-logout"] = {} },
+        }, nil
+    end
+    local function post_slo_at(t)
+        local n = make_ngx({
+            _method = "POST",
+            _req_headers = { ["content-type"] = "application/x-www-form-urlencoded" },
+            _post_args = { logout_token = "tok" },
+        })
+        n.time = function() return t end
+        _G.ngx = n
+        package.loaded["metrics"] = nil
+        pcall(owaslo.handle_backchannel_logout)
+        return n._state()
+    end
+    local st_ok = post_slo_at(now)
+    check("owaslo uses config.oidc.leeway for jwt_verify iat_slack and accepts iat within leeway",
+        seen_slo_slack == 45 and st_ok.exited == 200)
+
+    mock_jwt_verify = function()
+        return {
+            iss = cfg.oidc.local_issuer,
+            aud = cfg.oidc.owa.client_id,
+            iat = now + 50, -- beyond 45s leeway
+            jti = "jti-leeway-future",
+            sid = "sess-leeway-2",
+            events = { ["http://schemas.openid.net/event/backchannel-logout"] = {} },
+        }, nil
+    end
+    local st_bad = post_slo_at(now)
+    check("owaslo rejects logout_token iat beyond config.oidc.leeway", st_bad.exited == 400)
+
+    cfg.oidc.leeway = orig_leeway
+end
+
 print("\nALL " .. passed .. " OPENRESTY E2E TESTS PASSED!")

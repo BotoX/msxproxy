@@ -9,6 +9,7 @@ local owaslo = require("owaslo")
 
 local owa_cfg = config.oidc.owa
 local issuer  = config.oidc.local_issuer:gsub("/+$", "")
+local leeway  = math.max(0, tonumber(config.oidc.leeway) or 60)
 
 local opts = {
     redirect_uri = owa_cfg.redirect_uri or "/owa/redirect_uri",
@@ -19,6 +20,7 @@ local opts = {
     scope = "openid ActiveDirectoryPrincipal",
     use_pkce = true,
     accept_unsupported_alg = false,
+    iat_slack = leeway,
     introspection_enable_negative_cache = true,
     cache_segment = "webmail:owa",
     session_contents = {

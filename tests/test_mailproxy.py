@@ -278,6 +278,7 @@ port = 8888
 [oidc]
 well_known_url = "https://idp.example/.well-known/openid-configuration"
 audience = "aud_test"
+leeway = 45
 client_id = "cid_test"
 client_secret = "super_secret_1"
 
@@ -316,13 +317,20 @@ timeout = 1.5
     orig_icaps = list(mp_config.IMAP_CAPS)
     orig_ecaps = list(mp_config.ESMTP_CAPS)
     orig_s4u = (mp_config.S4U2API_HOST, mp_config.S4U2API_PORT)
-    orig_auth = (mp_config.OIDC_WELL_KNOWN_URL, mp_config.OIDC_AUDIENCE, mp_config.AUTH_CLIENT_ID, mp_config.AUTH_CLIENT_SECRET)
+    orig_auth = (
+        mp_config.OIDC_WELL_KNOWN_URL,
+        mp_config.OIDC_AUDIENCE,
+        mp_config.OIDC_JWT_LEEWAY,
+        mp_config.AUTH_CLIENT_ID,
+        mp_config.AUTH_CLIENT_SECRET,
+    )
     orig_timeout = mp_config.AUTH_TIMEOUT
     try:
         assert mp_config.load_config(cfg_file, required=True) is True
         assert mp_config.S4U2API_HOST == "127.0.0.2"
         assert mp_config.S4U2API_PORT == 8888
         assert mp_config.AUTH_CLIENT_SECRET == "super_secret_1"
+        assert mp_config.OIDC_JWT_LEEWAY == 45
         assert mp_config.AUTH_TIMEOUT == 30
         assert mp_config.PROXY_CERTS == [("/tmp/ec.pem", "/tmp/ec.key"), ("/tmp/rsa.pem", "/tmp/rsa.key")]
         assert mp_config.IMAP_BACKENDS == [("imap1.example", 993, True)]
@@ -358,6 +366,7 @@ timeout = 1.5
         with patch("httpx.Client", return_value=mock_client):
             mp_auth.oidc.reload_from_config()
         assert mp_auth.oidc.client_secret == "super_secret_2"
+        assert mp_auth.oidc.leeway == 45
         assert mp_auth.oidc.audience == "aud_test"
     finally:
         mp_config.CONFIG_PATH = orig_path
@@ -371,6 +380,7 @@ timeout = 1.5
         (
             mp_config.OIDC_WELL_KNOWN_URL,
             mp_config.OIDC_AUDIENCE,
+            mp_config.OIDC_JWT_LEEWAY,
             mp_config.AUTH_CLIENT_ID,
             mp_config.AUTH_CLIENT_SECRET,
         ) = orig_auth
@@ -738,3 +748,48 @@ def test_shared_ratelimiter_across_forked_workers():
             orig_ignore,
         ) = orig
         mp_config.RATELIMIT_IGNORE_NETWORKS[:] = orig_ignore
+
+
+def test_mailproxy_jwt_verify_leeway():
+    fake_key = object()
+    fake_jwk = MagicMock(key=fake_key)
+    fake_jwks = {"test-kid": fake_jwk}
+
+    resp_wk = MagicMock()
+    resp_wk.json.return_value = {
+        "issuer": "https://login.example/realms/test",
+        "authorization_endpoint": "https://login.example/auth",
+        "token_endpoint": "https://login.example/token",
+        "jwks_uri": "https://login.example/jwks",
+    }
+    resp_jwks = MagicMock()
+    resp_jwks.json.return_value = {"keys": [{"kty": "oct", "kid": "test-kid", "k": "c2VjcmV0"}]}
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.get.side_effect = [resp_wk, resp_jwks]
+
+    with patch("httpx.Client", return_value=mock_client), \
+         patch.object(mp_auth.jwt.PyJWKSet, "from_dict", return_value=fake_jwks):
+        oidc = mp_auth.KeycloakOIDCClient(
+            "https://login.example/wk",
+            "aud-test",
+            "cid-test",
+            "sec-test",
+            leeway=45,
+        )
+
+    assert oidc.leeway == 45
+    with patch.object(mp_auth.jwt, "get_unverified_header", return_value={"kid": "test-kid"}), \
+         patch.object(mp_auth.jwt, "decode", return_value={"krb5_principal": "alice@EXAMPLE.COM"}) as mock_decode:
+        claims = oidc.verify("dummy.jwt.token")
+
+    assert claims == {"krb5_principal": "alice@EXAMPLE.COM"}
+    mock_decode.assert_called_once_with(
+        "dummy.jwt.token",
+        key=fake_key,
+        algorithms=["RS256"],
+        options={"verify_aud": True},
+        audience="aud-test",
+        issuer="https://login.example/realms/test",
+        leeway=45,
+    )

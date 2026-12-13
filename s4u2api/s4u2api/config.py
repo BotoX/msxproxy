@@ -21,6 +21,7 @@ SERVER_UDS: str | None = None
 # auth.py
 OIDC_WELL_KNOWN_URL = "https://login.uni-graz.at/auth/realms/UniGraz/.well-known/openid-configuration"
 OIDC_AUDIENCE = "https_webmail.uni-graz.at"
+OIDC_JWT_LEEWAY = 60
 
 # logic.py
 VALID_SPNS: dict[str, str] = {
@@ -39,7 +40,7 @@ KRB5_CLIENT_KTNAME = "FILE:/etc/msxproxy/krb5_keytab"
 def load_config(path: str | Path | None = None, *, required: bool = False) -> bool:
     global CONFIG_PATH
     global SERVER_HOST, SERVER_PORT, SERVER_UDS
-    global OIDC_WELL_KNOWN_URL, OIDC_AUDIENCE, VALKEY_SOCK
+    global OIDC_WELL_KNOWN_URL, OIDC_AUDIENCE, OIDC_JWT_LEEWAY, VALKEY_SOCK
     global KRB5_PRINCIPAL, KRB5_CCACHE_DIR, KRB5_CLIENT_KTNAME
 
     cfg_path = Path(path) if path is not None else Path(CONFIG_PATH)
@@ -63,6 +64,8 @@ def load_config(path: str | Path | None = None, *, required: bool = False) -> bo
             OIDC_WELL_KNOWN_URL = str(oidc["well_known_url"])
         if "audience" in oidc:
             OIDC_AUDIENCE = str(oidc["audience"])
+        if "leeway" in oidc:
+            OIDC_JWT_LEEWAY = max(0, int(oidc["leeway"]))
 
         valkey = data.get("valkey", {})
         if "socket" in valkey:

@@ -35,7 +35,7 @@ local M = {}
 local LOGOUT_EVENT       = "http://schemas.openid.net/event/backchannel-logout"
 local DEFAULT_TTL        = 12 * 3600 -- 12 hours (covers typical Keycloak SSO session max)
 local DEFAULT_MAX_AGE    = 300       -- 5 minutes max logout_token age
-local DEFAULT_CLOCK_SKEW = 60        -- 1 minute allowed clock skew
+local DEFAULT_LEEWAY     = 60        -- 1 minute allowed clock skew
 
 -- Streaming HTML injection constants for /owa/slo-watch.js
 local HEAD_OVERLAP       = 16
@@ -78,7 +78,7 @@ end
 --
 -- Returns:
 --   ok (boolean), err (string|nil)
-function M.validate_logout_claims(claims, expected_issuer, expected_client_id, now, max_age, clock_skew)
+function M.validate_logout_claims(claims, expected_issuer, expected_client_id, now, max_age, leeway)
     if type(claims) ~= "table" then
         return false, "invalid logout_token payload"
     end
@@ -107,14 +107,14 @@ function M.validate_logout_claims(claims, expected_issuer, expected_client_id, n
         return false, "missing or invalid iat claim"
     end
 
-    now        = now or (_G.ngx and _G.ngx.time and _G.ngx.time()) or 0
-    max_age    = max_age or DEFAULT_MAX_AGE
-    clock_skew = clock_skew or DEFAULT_CLOCK_SKEW
+    now     = now or (_G.ngx and _G.ngx.time and _G.ngx.time()) or 0
+    max_age = max_age or DEFAULT_MAX_AGE
+    leeway  = math_max(0, tonumber(leeway) or DEFAULT_LEEWAY)
 
-    if iat > now + clock_skew then
+    if iat > now + leeway then
         return false, "iat is in the future"
     end
-    if now - iat > max_age + clock_skew then
+    if now - iat > max_age + leeway then
         return false, "logout_token too old"
     end
 
@@ -164,7 +164,7 @@ function M.mark_jti_seen(jti, ttl)
     if not dict then
         return false, "lua_shared_dict owa_revoked is not configured"
     end
-    local ok, err = dict:add("jti:" .. jti, 1, ttl or (DEFAULT_MAX_AGE + DEFAULT_CLOCK_SKEW))
+    local ok, err = dict:add("jti:" .. jti, 1, ttl or (DEFAULT_MAX_AGE + DEFAULT_LEEWAY))
     if not ok then
         if err == "exists" then
             return false, "replay"
@@ -310,8 +310,10 @@ function M.handle_backchannel_logout()
         return send_response(ngx.HTTP_BAD_REQUEST, "missing logout_token")
     end
 
-    local owa_cfg = config.oidc and config.oidc.owa or {}
-    local issuer  = (config.oidc and config.oidc.local_issuer or ""):gsub("/+$", "")
+    local oidc_cfg = config.oidc or {}
+    local owa_cfg  = oidc_cfg.owa or {}
+    local issuer   = (oidc_cfg.local_issuer or ""):gsub("/+$", "")
+    local leeway   = math_max(0, tonumber(oidc_cfg.leeway) or DEFAULT_LEEWAY)
     if issuer == "" or not owa_cfg.client_id or owa_cfg.client_id == "" then
         ngx.log(ngx.ERR, "owaslo: OIDC owa configuration incomplete")
         metrics.inc("msxproxy_owa_slo_total", { result = "error" })
@@ -321,6 +323,7 @@ function M.handle_backchannel_logout()
     local oidc_opts = {
         discovery = issuer .. "/.well-known/openid-configuration",
         accept_unsupported_alg = false,
+        iat_slack = leeway,
         cache_segment = "webmail:owa",
     }
     if owa_cfg.token_signing_alg_values_expected then
@@ -342,12 +345,11 @@ function M.handle_backchannel_logout()
     end
 
     local expected_issuer = discovery.issuer or issuer
-    local max_age    = owa_cfg.slo_max_token_age or DEFAULT_MAX_AGE
-    local clock_skew = owa_cfg.slo_clock_skew or DEFAULT_CLOCK_SKEW
-    local now        = ngx.time()
+    local max_age = owa_cfg.slo_max_token_age or DEFAULT_MAX_AGE
+    local now     = ngx.time()
 
     local valid, claim_err = M.validate_logout_claims(
-        claims, expected_issuer, owa_cfg.client_id, now, max_age, clock_skew
+        claims, expected_issuer, owa_cfg.client_id, now, max_age, leeway
     )
     if not valid then
         ngx.log(ngx.WARN, "owaslo: logout_token claim check failed: ", tostring(claim_err))
@@ -355,7 +357,7 @@ function M.handle_backchannel_logout()
         return send_response(ngx.HTTP_BAD_REQUEST, claim_err)
     end
 
-    local jti_ok, jti_err = M.mark_jti_seen(claims.jti, max_age + clock_skew)
+    local jti_ok, jti_err = M.mark_jti_seen(claims.jti, max_age + leeway)
     if not jti_ok then
         if jti_err == "replay" then
             ngx.log(ngx.WARN, "owaslo: replayed logout_token jti=", claims.jti)

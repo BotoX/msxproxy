@@ -66,6 +66,7 @@ ESMTP_CAPS: list[str] = [
 
 OIDC_WELL_KNOWN_URL = "https://login.uni-graz.at/auth/realms/UniGraz/.well-known/openid-configuration"
 OIDC_AUDIENCE = "https_webmail.uni-graz.at"
+OIDC_JWT_LEEWAY = 60
 AUTH_CLIENT_ID = "https_webmail.uni-graz.at_DirectGrant"
 AUTH_CLIENT_SECRET = ""
 
@@ -125,7 +126,7 @@ def load_config(path: str | Path | None = None, *, required: bool = False) -> bo
     """
     global CONFIG_PATH
     global S4U2API_HOST, S4U2API_PORT
-    global OIDC_WELL_KNOWN_URL, OIDC_AUDIENCE, AUTH_CLIENT_ID, AUTH_CLIENT_SECRET
+    global OIDC_WELL_KNOWN_URL, OIDC_AUDIENCE, OIDC_JWT_LEEWAY, AUTH_CLIENT_ID, AUTH_CLIENT_SECRET
     global LISTEN_IMAP_HOST, LISTEN_IMAP_PORT, LISTEN_IMAPS_HOST, LISTEN_IMAPS_PORT
     global LISTEN_SMTP_HOST, LISTEN_SMTP_PORT, LISTEN_SMTPS_HOST, LISTEN_SMTPS_PORT
     global EHLO, PROXY_HOSTNAME, AUTH_TIMEOUT
@@ -155,6 +156,8 @@ def load_config(path: str | Path | None = None, *, required: bool = False) -> bo
         OIDC_WELL_KNOWN_URL = str(oidc["well_known_url"])
     if "audience" in oidc:
         OIDC_AUDIENCE = str(oidc["audience"])
+    if "leeway" in oidc:
+        OIDC_JWT_LEEWAY = max(0, int(oidc["leeway"]))
     if "client_id" in oidc:
         AUTH_CLIENT_ID = str(oidc["client_id"])
     if "client_secret" in oidc:

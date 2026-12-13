@@ -68,6 +68,7 @@ function _M.authenticate_basic(cfg, username, password, user_ip, is_trusted_netw
         discovery = cfg.discovery,
         token_signing_alg_values_expected = { "RS256" },
         accept_unsupported_alg = false,
+        iat_slack = math.max(0, tonumber(cfg.leeway) or 60),
         cache_segment = cfg.cache_segment or "keycloak",
     }
 

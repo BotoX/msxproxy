@@ -188,6 +188,7 @@ def test_s4u2api_toml_config_and_credential_precedence(tmp_path, monkeypatch):
         """
 [oidc]
 audience = "aud_s4u"
+leeway = 45
 
 [valkey]
 socket = "/tmp/test_valkey.sock"
@@ -208,6 +209,7 @@ imap = "imap/mail.test.local@TEST.LOCAL"
     orig_spns = dict(s4u_cfg.VALID_SPNS)
     orig_kt = s4u_cfg.KRB5_CLIENT_KTNAME
     orig_aud = s4u_cfg.OIDC_AUDIENCE
+    orig_leeway = s4u_cfg.OIDC_JWT_LEEWAY
     orig_sock = s4u_cfg.VALKEY_SOCK
     orig_princ = s4u_cfg.KRB5_PRINCIPAL
     orig_cc = s4u_cfg.KRB5_CCACHE_DIR
@@ -215,6 +217,7 @@ imap = "imap/mail.test.local@TEST.LOCAL"
         monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
         assert s4u_cfg.load_config(cfg_file, required=True) is True
         assert s4u_cfg.OIDC_AUDIENCE == "aud_s4u"
+        assert s4u_cfg.OIDC_JWT_LEEWAY == 45
         assert s4u_cfg.VALKEY_SOCK == "/tmp/test_valkey.sock"
         assert s4u_cfg.KRB5_CLIENT_KTNAME == "FILE:/tmp/toml.keytab"
         assert "imap" in s4u_cfg.VALID_SPNS
@@ -232,6 +235,7 @@ imap = "imap/mail.test.local@TEST.LOCAL"
         s4u_cfg.VALID_SPNS.update(orig_spns)
         s4u_cfg.KRB5_CLIENT_KTNAME = orig_kt
         s4u_cfg.OIDC_AUDIENCE = orig_aud
+        s4u_cfg.OIDC_JWT_LEEWAY = orig_leeway
         s4u_cfg.VALKEY_SOCK = orig_sock
         s4u_cfg.KRB5_PRINCIPAL = orig_princ
         s4u_cfg.KRB5_CCACHE_DIR = orig_cc
@@ -370,10 +374,11 @@ def test_s4u2api_oidc_and_kerberos_hot_reload(tmp_path):
     assert oidc.issuer == "https://login.example/realms/r1"
     assert oidc.audience == "aud1"
 
-    orig_url, orig_aud = s4u_cfg.OIDC_WELL_KNOWN_URL, s4u_cfg.OIDC_AUDIENCE
+    orig_url, orig_aud, orig_leeway = s4u_cfg.OIDC_WELL_KNOWN_URL, s4u_cfg.OIDC_AUDIENCE, s4u_cfg.OIDC_JWT_LEEWAY
     try:
         s4u_cfg.OIDC_WELL_KNOWN_URL = "https://login.example/wk2"
         s4u_cfg.OIDC_AUDIENCE = "aud2"
+        s4u_cfg.OIDC_JWT_LEEWAY = 30
 
         mock_resp_wk_2 = MagicMock()
         mock_resp_wk_2.json.return_value = {
@@ -390,10 +395,12 @@ def test_s4u2api_oidc_and_kerberos_hot_reload(tmp_path):
             oidc.reload_from_config()
         assert oidc.issuer == "https://login.example/realms/r2"
         assert oidc.audience == "aud2"
+        assert oidc.leeway == 30
 
-        # Failure during reload preserves the previous valid issuer/audience/JWKS
+        # Failure during reload preserves the previous valid issuer/audience/leeway/JWKS
         s4u_cfg.OIDC_WELL_KNOWN_URL = "https://login.example/broken"
         s4u_cfg.OIDC_AUDIENCE = "aud3"
+        s4u_cfg.OIDC_JWT_LEEWAY = 99
         failing_client = MagicMock()
         failing_client.__enter__.return_value = failing_client
         failing_client.get.side_effect = RuntimeError("connection refused")
@@ -402,9 +409,11 @@ def test_s4u2api_oidc_and_kerberos_hot_reload(tmp_path):
                 oidc.reload_from_config()
         assert oidc.issuer == "https://login.example/realms/r2"
         assert oidc.audience == "aud2"
+        assert oidc.leeway == 30
     finally:
         s4u_cfg.OIDC_WELL_KNOWN_URL = orig_url
         s4u_cfg.OIDC_AUDIENCE = orig_aud
+        s4u_cfg.OIDC_JWT_LEEWAY = orig_leeway
 
     # 2. KerberosProxy reload_from_config clears cached proxy_creds & updates keytab/ccache_dir
     dir1 = tmp_path / "cc1"
@@ -443,3 +452,46 @@ def test_s4u2api_oidc_and_kerberos_hot_reload(tmp_path):
     assert not old_user.exists()
     assert fresh_user.exists()
     assert primary.exists()
+
+
+def test_s4u2api_jwt_verify_leeway():
+    import s4u2api.auth as s4u_auth
+
+    fake_key = object()
+    fake_jwk = MagicMock(key=fake_key)
+    fake_jwks = {"test-kid": fake_jwk}
+
+    resp_wk = MagicMock()
+    resp_wk.json.return_value = {
+        "issuer": "https://login.example/realms/test",
+        "jwks_uri": "https://login.example/jwks",
+    }
+    resp_jwks = MagicMock()
+    resp_jwks.json.return_value = {"keys": [{"kty": "oct", "kid": "test-kid", "k": "c2VjcmV0"}]}
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.get.side_effect = [resp_wk, resp_jwks]
+
+    with patch("httpx.Client", return_value=mock_client), \
+         patch.object(s4u_auth.jwt.PyJWKSet, "from_dict", return_value=fake_jwks):
+        oidc = s4u_auth.KeycloakOIDCClient(
+            "https://login.example/wk",
+            "aud-test",
+            leeway=45,
+        )
+
+    assert oidc.leeway == 45
+    with patch.object(s4u_auth.jwt, "get_unverified_header", return_value={"kid": "test-kid"}), \
+         patch.object(s4u_auth.jwt, "decode", return_value={"krb5_principal": "alice@EXAMPLE.COM"}) as mock_decode:
+        claims = oidc.verify("dummy.jwt.token")
+
+    assert claims == {"krb5_principal": "alice@EXAMPLE.COM"}
+    mock_decode.assert_called_once_with(
+        "dummy.jwt.token",
+        key=fake_key,
+        algorithms=["RS256"],
+        options={"verify_aud": True},
+        audience="aud-test",
+        issuer="https://login.example/realms/test",
+        leeway=45,
+    )
