@@ -129,14 +129,49 @@ services:
       - ../deploy/openresty:/opt/msxproxy/deploy/openresty:ro
       - ../openresty:/opt/msxproxy/openresty:ro
       - ${MSXPROXY_ETC_DIR:-/etc/msxproxy}:/etc/msxproxy:ro
+      - msxproxy_metrics:/var/lib/msxproxy-metrics:ro
     depends_on:
       s4u2api:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsSk https://127.0.0.1/status | grep -q 'Nginx Worker PID:'"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9102/status | grep -q 'Nginx Worker PID:'"]
       interval: 10s
       timeout: 3s
       retries: 10
+
+  metrics-rrd:
+    image: msxproxy-python:local
+    network_mode: host
+    restart: unless-stopped
+    working_dir: /opt/msxproxy/metrics-rrd
+    command:
+      - python3
+      - -m
+      - metrics_rrd
+      - --data-dir
+      - /var/lib/msxproxy-metrics
+      - --interval
+      - ${METRICS_RRD_INTERVAL:-60}
+      - --format
+      - ${METRICS_RRD_FORMAT:-svg}
+      - --log
+      - ${METRICS_RRD_LOG_LEVEL:-INFO}
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../metrics-rrd:/opt/msxproxy/metrics-rrd:ro
+      - msxproxy_metrics:/var/lib/msxproxy-metrics
+    depends_on:
+      openresty:
+        condition: service_healthy
+      mailproxy:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "test", "-f", "/var/lib/msxproxy-metrics/graphs/manifest.json"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
 
   activesync-enroll:
     profiles: ["activesync-enroll"]
@@ -165,3 +200,4 @@ volumes:
       type: tmpfs
       device: tmpfs
       o: "size=128m,mode=1777"
+  msxproxy_metrics:

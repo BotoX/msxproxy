@@ -16,6 +16,8 @@ ln -sf /certs/webmail-rsa-3072.pem /etc/msxproxy/ssl/webmail-rsa-3072.pem
 ln -sf /certs/webmail-rsa-3072.key /etc/msxproxy/ssl/webmail-rsa-3072.key
 ln -sf /certs/webmail-rsa-3072.pem /etc/msxproxy/ssl/autoconfig.pem
 ln -sf /certs/webmail-rsa-3072.key /etc/msxproxy/ssl/autoconfig.key
+ln -sf /certs/webmail-rsa-3072.pem /etc/msxproxy/ssl/mailproxy.pem
+ln -sf /certs/webmail-rsa-3072.key /etc/msxproxy/ssl/mailproxy.key
 ln -sf /certs/webmail-ec-384.pem   /etc/msxproxy/ssl/autodiscover-ec-384.pem
 ln -sf /certs/webmail-ec-384.key   /etc/msxproxy/ssl/autodiscover-ec-384.key
 ln -sf /certs/webmail-rsa-3072.pem /etc/msxproxy/ssl/autodiscover-rsa-3072.pem
@@ -46,6 +48,8 @@ end
 
 -- Listen on 18443 inside the container to match host port for browser OIDC redirects
 must_replace("listen 443 ssl;", "listen 18443 ssl;", "listen 443 ssl")
+-- Expose internal metrics/status port on Docker bridge for test-runner
+must_replace("listen 127%.0%.0%.1:9102;", "listen 9102;", "listen 9102")
 
 -- Map production vhost server_names to RFC 6761 *.localhost test names
 must_replace("server_name webmail%.uni%-graz%.at;", "server_name webmail.localhost localhost;", "webmail server_name")

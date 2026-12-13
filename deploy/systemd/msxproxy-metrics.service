@@ -1,0 +1,26 @@
+[Unit]
+Description=msxproxy RRDtool Metrics Collector and Graph Generator
+After=network.target openresty.service mailproxy.service
+Wants=openresty.service mailproxy.service
+
+[Service]
+Type=simple
+User=msxproxy-metrics
+Group=msxproxy-metrics
+UMask=0022
+
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+ProtectSystem=strict
+PrivateTmp=yes
+NoNewPrivileges=yes
+ReadWritePaths=/var/lib/msxproxy-metrics
+
+WorkingDirectory=/opt/msxproxy/metrics-rrd
+ExecStart=/usr/bin/python3 -m metrics_rrd --data-dir /var/lib/msxproxy-metrics
+
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

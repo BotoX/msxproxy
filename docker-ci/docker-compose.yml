@@ -180,7 +180,7 @@ services:
       mock-exchange:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS --cacert /certs/ca.crt https://webmail.localhost:18443/status | grep -q 'UP'"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9102/status | grep -q 'UP'"]
       interval: 2s
       timeout: 3s
       retries: 20

@@ -124,6 +124,8 @@ def main() -> int:
     webmail_url = _str("WEBMAIL_URL", ep, "webmail_url", "https://webmail.uni-graz.at").rstrip("/")
     autodiscover_url = _str("AUTODISCOVER_URL", ep, "autodiscover_url", "https://autodiscover.uni-graz.at").rstrip("/")
     mailproxy_host = _str("MAILPROXY_HOST", ep, "mailproxy_host", "")
+    default_metrics_url = f"https://{mailproxy_host}" if mailproxy_host else "https://mailproxy.uni-graz.at"
+    metrics_url = _str("METRICS_URL", ep, "metrics_url", default_metrics_url).rstrip("/")
     verify_tls = _bool("VERIFY_TLS", ep, "verify_tls", True)
     check_internal = _bool("CHECK_INTERNAL_ENDPOINTS", ep, "check_internal_endpoints", False)
 
@@ -447,17 +449,21 @@ def main() -> int:
     else:
         run_check("ActiveSync regular password (activesync_enroll disabled) -> 403", chk_activesync_disabled)
 
-    # 6. Internal /status and /metrics
+    # 6. Internal /status, /metrics, /metrics/mailproxy, and dashboard
     def chk_status_and_metrics():
         if not check_internal:
             raise SkipCheck("set CHECK_INTERNAL_ENDPOINTS=true when running from an allowed IP")
-        st1, _, b1 = http_req(f"{webmail_url}/status", verify_tls=verify_tls)
+        st1, _, b1 = http_req(f"{metrics_url}/status", verify_tls=verify_tls)
         assert st1 == 200 and "Nginx Worker PID" in b1, f"/status failed: {st1}"
-        st2, _, b2 = http_req(f"{webmail_url}/metrics", verify_tls=verify_tls)
+        st2, _, b2 = http_req(f"{metrics_url}/metrics", verify_tls=verify_tls)
         assert st2 == 200 and "msxproxy_" in b2, f"/metrics failed: {st2}"
-        return "/status & /metrics 200 OK"
+        st3, _, b3 = http_req(f"{metrics_url}/metrics/mailproxy", verify_tls=verify_tls)
+        assert st3 == 200 and "mailproxy_" in b3, f"/metrics/mailproxy failed: {st3}"
+        st4, _, b4 = http_req(f"{metrics_url}/", verify_tls=verify_tls)
+        assert st4 == 200 and "msxproxy Metrics Dashboard" in b4, f"dashboard / failed: {st4}"
+        return f"/status, /metrics, /metrics/mailproxy & dashboard 200 OK ({metrics_url})"
 
-    run_check("OpenResty /status and /metrics", chk_status_and_metrics)
+    run_check("OpenResty /status, /metrics and dashboard", chk_status_and_metrics)
 
     # 7. IMAP STARTTLS pipelining rejection & optional login
     def chk_imap():

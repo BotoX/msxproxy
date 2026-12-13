@@ -133,6 +133,15 @@ check_deps() {
             log "Optional activesync-enroll modules not installed (${missing_as[*]}) — only needed if enabling ActiveSync DeviceID enrollment."
         fi
     fi
+
+    # Optional msxproxy-metrics (RRDtool dashboard) dependency
+    if ! command -v rrdtool >/dev/null 2>&1; then
+        if systemctl is-enabled --quiet msxproxy-metrics 2>/dev/null || systemctl is-active --quiet msxproxy-metrics 2>/dev/null; then
+            warn "msxproxy-metrics is enabled/active but missing rrdtool. Install with: apt install rrdtool"
+        else
+            log "Optional rrdtool not installed — only needed if enabling the /metrics/dashboard/ graphs service (msxproxy-metrics)."
+        fi
+    fi
 }
 
 check_nginx() {
@@ -148,7 +157,7 @@ ensure_repo_readable() {
     # Ensure service users (including systemd DynamicUser) can traverse and read repo code
     # even when `git clone` / `git pull` was run with a restrictive root umask (e.g. 0077).
     chmod a+rx "${REPO_DIR}"
-    chmod -R a+rX "${REPO_DIR}/openresty" "${REPO_DIR}/s4u2api" "${REPO_DIR}/mailproxy" "${REPO_DIR}/activesync-enroll"
+    chmod -R a+rX "${REPO_DIR}/openresty" "${REPO_DIR}/s4u2api" "${REPO_DIR}/mailproxy" "${REPO_DIR}/activesync-enroll" "${REPO_DIR}/metrics-rrd"
 }
 
 cmd_install() {
@@ -164,6 +173,12 @@ cmd_install() {
     # 1. System users
     ensure_user s4u2api /var/lib/s4u2api
     ensure_user mailproxy /var/lib/mailproxy
+    ensure_user msxproxy-metrics /var/lib/msxproxy-metrics
+    # OpenResty workers need traverse/read access to /var/lib/msxproxy-metrics/graphs
+    mkdir -p /var/lib/msxproxy-metrics/rrd /var/lib/msxproxy-metrics/graphs
+    chown -R msxproxy-metrics:msxproxy-metrics /var/lib/msxproxy-metrics
+    chmod 0755 /var/lib/msxproxy-metrics /var/lib/msxproxy-metrics/graphs
+    chmod 0750 /var/lib/msxproxy-metrics/rrd
     if getent group valkey >/dev/null 2>&1; then
         usermod -aG valkey s4u2api
     fi
@@ -182,6 +197,7 @@ cmd_install() {
     link_file "${REPO_DIR}/deploy/systemd/s4u2api.service"           /etc/systemd/system/s4u2api.service
     link_file "${REPO_DIR}/deploy/systemd/mailproxy.service"         /etc/systemd/system/mailproxy.service
     link_file "${REPO_DIR}/deploy/systemd/activesync-enroll.service" /etc/systemd/system/activesync-enroll.service
+    link_file "${REPO_DIR}/deploy/systemd/msxproxy-metrics.service"  /etc/systemd/system/msxproxy-metrics.service
 
     systemctl daemon-reload
 
@@ -207,6 +223,9 @@ ${C_GREEN}${C_BOLD}[msxproxy] Install complete!${C_RESET} ${C_BOLD}Next steps:${
      activesync_enroll.enabled = true in ${ETC_DIR}/config.lua, configure
      ${ETC_DIR}/activesync-enroll.toml, and run:
        ${C_CYAN}systemctl enable --now activesync-enroll${C_RESET}
+  ${C_BOLD}7.${C_RESET} ${C_YELLOW}(Optional)${C_RESET} To enable the RRDtool metrics dashboard at /metrics/dashboard/,
+     install rrdtool (${C_CYAN}apt install rrdtool${C_RESET}) and run:
+       ${C_CYAN}systemctl enable --now msxproxy-metrics${C_RESET}
 EOF
 }
 
@@ -235,9 +254,10 @@ cmd_check() {
 resolve_service() {
     case "$1" in
         openresty|"${OPENRESTY_SERVICE}") echo "${OPENRESTY_SERVICE}" ;;
-        s4u2api|mailproxy|activesync-enroll) echo "$1" ;;
+        s4u2api|mailproxy|activesync-enroll|msxproxy-metrics) echo "$1" ;;
+        metrics|metrics-rrd) echo "msxproxy-metrics" ;;
         valkey|valkey-server) echo "valkey-server" ;;
-        *) die "Unknown service '$1'. Valid services: openresty, mailproxy, s4u2api, activesync-enroll, valkey-server" ;;
+        *) die "Unknown service '$1'. Valid services: openresty, mailproxy, s4u2api, activesync-enroll, msxproxy-metrics, valkey-server" ;;
     esac
 }
 
@@ -255,6 +275,9 @@ cmd_up() {
         svcs+=(s4u2api mailproxy "${OPENRESTY_SERVICE}")
         if systemctl is-enabled --quiet activesync-enroll 2>/dev/null; then
             svcs+=(activesync-enroll)
+        fi
+        if systemctl is-enabled --quiet msxproxy-metrics 2>/dev/null; then
+            svcs+=(msxproxy-metrics)
         fi
     fi
 
@@ -274,7 +297,7 @@ cmd_up() {
 cmd_down() {
     require_root down "$@"
     local svcs=()
-    for svc in "${OPENRESTY_SERVICE}" mailproxy activesync-enroll s4u2api; do
+    for svc in msxproxy-metrics "${OPENRESTY_SERVICE}" mailproxy activesync-enroll s4u2api; do
         if systemctl is-active --quiet "${svc}"; then
             svcs+=("${svc}")
         fi
@@ -352,7 +375,7 @@ cmd_restart() {
             svcs+=("$(resolve_service "${arg}")")
         done
     else
-        for svc in s4u2api mailproxy "${OPENRESTY_SERVICE}" activesync-enroll; do
+        for svc in s4u2api mailproxy "${OPENRESTY_SERVICE}" activesync-enroll msxproxy-metrics; do
             if systemctl is-active --quiet "${svc}"; then
                 svcs+=("${svc}")
             fi
@@ -390,6 +413,9 @@ cmd_status() {
         if systemctl is-enabled --quiet activesync-enroll 2>/dev/null || systemctl is-active --quiet activesync-enroll 2>/dev/null; then
             svcs+=(activesync-enroll)
         fi
+        if systemctl is-enabled --quiet msxproxy-metrics 2>/dev/null || systemctl is-active --quiet msxproxy-metrics 2>/dev/null; then
+            svcs+=(msxproxy-metrics)
+        fi
     fi
     systemctl --no-pager --lines=0 status "${svcs[@]}" || true
 }
@@ -420,7 +446,7 @@ cmd_update() {
         systemctl reload "${OPENRESTY_SERVICE}"
     fi
 
-    for svc in s4u2api mailproxy activesync-enroll; do
+    for svc in s4u2api mailproxy activesync-enroll msxproxy-metrics; do
         if systemctl is-active --quiet "${svc}"; then
             log "Restarting ${svc}..."
             systemctl restart "${svc}"

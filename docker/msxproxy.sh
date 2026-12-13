@@ -207,7 +207,7 @@ cmd_restart() {
     else
         log "Restarting running services..."
         local svcs=()
-        for svc in s4u2api mailproxy openresty activesync-enroll; do
+        for svc in s4u2api mailproxy openresty metrics-rrd activesync-enroll; do
             if service_is_running "${svc}"; then
                 svcs+=("${svc}")
             fi
@@ -260,7 +260,7 @@ cmd_update() {
             reload_one openresty
         fi
         local py_svcs=()
-        for svc in s4u2api mailproxy activesync-enroll; do
+        for svc in s4u2api mailproxy metrics-rrd activesync-enroll; do
             if service_is_running "${svc}"; then
                 py_svcs+=("${svc}")
             fi

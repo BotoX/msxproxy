@@ -3,7 +3,7 @@ FROM python:3.12-slim
 ARG INSTALL_TEST_DEPS=0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential git libkrb5-dev krb5-user libwbxml2-dev curl ca-certificates \
+        build-essential git libkrb5-dev krb5-user libwbxml2-dev curl ca-certificates rrdtool \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python runtime dependencies shared across s4u2api, mailproxy, and activesync-enroll.

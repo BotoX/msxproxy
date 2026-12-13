@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <title>msxproxy Metrics Dashboard</title>
+    <style>
+        * { box-sizing: border-box; }
+        .hidden { display: none !important; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+            background-color: #f4f5f7;
+            color: #1f2937;
+            margin: 0;
+            padding: 0 0 48px;
+        }
+        .topbar {
+            background: #ffffff;
+            border-top: 6px solid #ffd500;
+            border-bottom: 1px solid #e5e7eb;
+            padding: 16px 24px;
+            position: sticky;
+            top: 0;
+            z-index: 20;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+        }
+        .topbar-inner {
+            max-width: 1440px;
+            margin: 0 auto;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px 20px;
+        }
+        .brand h1 {
+            margin: 0;
+            font-size: 1.25rem;
+            color: #111827;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .brand-meta {
+            margin-top: 4px;
+            font-size: 0.82rem;
+            color: #6b7280;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 10px;
+        }
+        .pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 0.76rem;
+            font-weight: 600;
+            background: #f3f4f6;
+            color: #4b5563;
+        }
+        .pill.ok { background: #dcfce7; color: #15803d; }
+        .pill.warn { background: #fef3c7; color: #b45309; }
+        .pill.err { background: #fee2e2; color: #b91c1c; }
+        .dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: currentColor;
+        }
+        .controls {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 10px;
+        }
+        .tf-group {
+            display: inline-flex;
+            background: #f3f4f6;
+            border-radius: 8px;
+            padding: 3px;
+            border: 1px solid #e5e7eb;
+        }
+        .tf-btn {
+            border: 0;
+            background: transparent;
+            color: #374151;
+            font-size: 0.85rem;
+            font-weight: 600;
+            padding: 6px 12px;
+            border-radius: 6px;
+            cursor: pointer;
+        }
+        .tf-btn:hover { background: #e5e7eb; }
+        .tf-btn.active {
+            background: #111827;
+            color: #ffffff;
+        }
+        .btn {
+            border: 1px solid #d1d5db;
+            background: #ffffff;
+            color: #1f2937;
+            font-size: 0.85rem;
+            font-weight: 500;
+            padding: 7px 12px;
+            border-radius: 7px;
+            cursor: pointer;
+            text-decoration: none;
+        }
+        .btn:hover { background: #f9fafb; border-color: #9ca3af; }
+        .toggle {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 0.84rem;
+            color: #374151;
+            cursor: pointer;
+            user-select: none;
+        }
+        .raw-links {
+            display: inline-flex;
+            gap: 6px;
+        }
+        .raw-links a {
+            font-size: 0.78rem;
+            color: #4b5563;
+            text-decoration: none;
+            padding: 4px 8px;
+            border-radius: 5px;
+            background: #f3f4f6;
+        }
+        .raw-links a:hover { background: #e5e7eb; color: #111827; }
+
+        .container {
+            max-width: 1440px;
+            margin: 22px auto 0;
+            padding: 0 24px;
+        }
+        .banner {
+            background: #fffbeb;
+            border: 1px solid #fde68a;
+            color: #92400e;
+            border-radius: 8px;
+            padding: 14px 16px;
+            margin-bottom: 20px;
+            font-size: 0.9rem;
+        }
+        .banner.hidden { display: none; }
+
+        /* Hover ? tooltips */
+        .info-badge {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: #e5e7eb;
+            color: #4b5563;
+            font-size: 0.72rem;
+            font-weight: 700;
+            cursor: help;
+            flex-shrink: 0;
+            outline: none;
+        }
+        .info-badge:hover,
+        .info-badge:focus {
+            background: #111827;
+            color: #ffffff;
+        }
+        .info-tip {
+            display: none;
+            position: absolute;
+            top: calc(100% + 8px);
+            right: 0;
+            width: 320px;
+            max-width: 80vw;
+            padding: 10px 12px;
+            border-radius: 8px;
+            background: #111827;
+            color: #f9fafb;
+            font-size: 0.78rem;
+            font-weight: 400;
+            line-height: 1.45;
+            white-space: pre-line;
+            text-transform: none;
+            letter-spacing: normal;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.25);
+            z-index: 40;
+            pointer-events: none;
+        }
+        .kpi-card .info-tip {
+            left: 0;
+            right: auto;
+            width: 280px;
+        }
+        .info-badge:hover .info-tip,
+        .info-badge:focus .info-tip {
+            display: block;
+        }
+
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+            gap: 14px;
+            margin-bottom: 26px;
+        }
+        .kpi-card {
+            background: #ffffff;
+            border: 1px solid #e5e7eb;
+            border-radius: 10px;
+            padding: 14px 16px;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+        }
+        .kpi-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            margin-bottom: 6px;
+        }
+        .kpi-label {
+            font-size: 0.78rem;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #6b7280;
+        }
+        .kpi-value {
+            font-size: 1.5rem;
+            font-weight: 700;
+            color: #111827;
+            font-variant-numeric: tabular-nums;
+        }
+        .kpi-value.ok { color: #15803d; }
+        .kpi-value.warn { color: #b91c1c; }
+
+        .section-title {
+            font-size: 1.05rem;
+            font-weight: 700;
+            color: #111827;
+            margin: 26px 0 14px;
+            padding-bottom: 8px;
+            border-bottom: 2px solid #e5e7eb;
+        }
+        .graph-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 18px;
+        }
+        @media (max-width: 1024px) {
+            .graph-grid { grid-template-columns: 1fr; }
+        }
+        .graph-card {
+            background: #ffffff;
+            border: 1px solid #e5e7eb;
+            border-radius: 10px;
+            padding: 14px 16px 12px;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
+            display: flex;
+            flex-direction: column;
+        }
+        .graph-card-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 4px;
+        }
+        .graph-card h3 {
+            margin: 0;
+            font-size: 0.96rem;
+            color: #111827;
+        }
+        .graph-desc {
+            margin: 0 0 10px;
+            font-size: 0.8rem;
+            color: #6b7280;
+        }
+        .graph-img-wrap {
+            background: #ffffff;
+            border-radius: 6px;
+            overflow: hidden;
+            cursor: zoom-in;
+            min-height: 180px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .graph-img-wrap img {
+            width: 100%;
+            height: auto;
+            display: block;
+        }
+
+        .modal {
+            position: fixed;
+            inset: 0;
+            background: rgba(17, 24, 39, 0.72);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            z-index: 50;
+        }
+        .modal.hidden { display: none; }
+        .modal-card {
+            background: #ffffff;
+            border-radius: 10px;
+            padding: 16px 18px;
+            max-width: 1120px;
+            width: 100%;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
+        }
+        .modal-head {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+        .modal-head h2 {
+            margin: 0;
+            font-size: 1.05rem;
+        }
+        .modal-controls {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+        }
+        .modal-help {
+            margin: 0 0 10px;
+            font-size: 0.8rem;
+            color: #4b5563;
+            white-space: pre-line;
+            background: #f9fafb;
+            border: 1px solid #e5e7eb;
+            border-radius: 6px;
+            padding: 8px 10px;
+        }
+        .modal-help.hidden { display: none; }
+        .modal-card img {
+            width: 100%;
+            height: auto;
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <header class="topbar">
+        <div class="topbar-inner">
+            <div class="brand">
+                <h1>msxproxy Metrics Dashboard</h1>
+                <div class="brand-meta">
+                    <span id="updated-at">Loading...</span>
+                    <span id="stale-pill" class="pill warn hidden"><span class="dot"></span>Stale</span>
+                    <span id="status-openresty" class="pill"><span class="dot"></span>OpenResty</span>
+                    <span id="status-mailproxy" class="pill"><span class="dot"></span>Mailproxy</span>
+                    <span class="raw-links">
+                        <a href="/metrics" target="_blank" rel="noopener">/metrics</a>
+                        <a href="/metrics/mailproxy" target="_blank" rel="noopener">/metrics/mailproxy</a>
+                        <a href="/status" target="_blank" rel="noopener">/status</a>
+                    </span>
+                </div>
+            </div>
+            <div class="controls">
+                <div id="tf-group" class="tf-group" role="tablist" aria-label="Timeframe">
+                    <button class="tf-btn" data-tf="1h" type="button">1h</button>
+                    <button class="tf-btn" data-tf="24h" type="button">24h</button>
+                    <button class="tf-btn" data-tf="7d" type="button">7d</button>
+                    <button class="tf-btn" data-tf="30d" type="button">30d</button>
+                    <button class="tf-btn" data-tf="1y" type="button">1y</button>
+                </div>
+                <label class="toggle">
+                    <input id="auto-refresh" type="checkbox" checked>
+                    Auto-refresh (60s)
+                </label>
+                <button id="refresh-btn" class="btn" type="button">Refresh</button>
+            </div>
+        </div>
+    </header>
+
+    <main class="container">
+        <div id="banner" class="banner hidden"></div>
+
+        <section id="kpi-grid" class="kpi-grid" aria-label="Live Summary">
+            <div class="kpi-card">
+                <div class="kpi-head">
+                    <div class="kpi-label">Webmail Backends UP</div>
+                    <span class="info-badge" tabindex="0" aria-label="Webmail Backends info">?<span id="tip-webmail-backends" class="info-tip">Live health of OpenResty exchange_upstream peers from /status.</span></span>
+                </div>
+                <div id="kpi-webmail-backends" class="kpi-value">--</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-head">
+                    <div class="kpi-label">Mail Backends UP</div>
+                    <span class="info-badge" tabindex="0" aria-label="Mail Backends info">?<span id="tip-mail-backends" class="info-tip">Health of Exchange IMAP and SMTP backends from mailproxy_backend_up.</span></span>
+                </div>
+                <div id="kpi-backends" class="kpi-value">--</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-head">
+                    <div class="kpi-label">Active IMAP</div>
+                    <span class="info-badge" tabindex="0" aria-label="Active IMAP info">?<span class="info-tip">Currently open client IMAP/IMAPS connections across all mailproxy workers (mailproxy_connections_active).</span></span>
+                </div>
+                <div id="kpi-imap" class="kpi-value">--</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-head">
+                    <div class="kpi-label">Active SMTP</div>
+                    <span class="info-badge" tabindex="0" aria-label="Active SMTP info">?<span class="info-tip">Currently open client SMTP/SMTPS submission connections across all mailproxy workers (mailproxy_connections_active).</span></span>
+                </div>
+                <div id="kpi-smtp" class="kpi-value">--</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-head">
+                    <div class="kpi-label">Auth Cache Hit Rate</div>
+                    <span class="info-badge" tabindex="0" aria-label="Auth Cache info">?<span class="info-tip">Cumulative Basic auth cache hit ratio since OpenResty started (msxproxy_auth_cache_total hits / total lookups).</span></span>
+                </div>
+                <div id="kpi-cache" class="kpi-value">--</div>
+            </div>
+        </section>
+
+        <h2 class="section-title">OpenResty (HTTPS / OWA / EWS / ActiveSync / Autodiscover)</h2>
+        <section id="grid-openresty" class="graph-grid"></section>
+
+        <h2 class="section-title">Mailproxy (IMAP / SMTP)</h2>
+        <section id="grid-mailproxy" class="graph-grid"></section>
+    </main>
+
+    <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card">
+            <div class="modal-head">
+                <h2 id="modal-title">Graph</h2>
+                <div class="modal-controls">
+                    <div id="modal-tf-group" class="tf-group" role="tablist" aria-label="Modal Timeframe">
+                        <button class="tf-btn" data-tf="1h" type="button">1h</button>
+                        <button class="tf-btn" data-tf="24h" type="button">24h</button>
+                        <button class="tf-btn" data-tf="7d" type="button">7d</button>
+                        <button class="tf-btn" data-tf="30d" type="button">30d</button>
+                        <button class="tf-btn" data-tf="1y" type="button">1y</button>
+                    </div>
+                    <button id="modal-prev" class="btn" type="button" title="Previous graph (Left Arrow)">&larr;</button>
+                    <button id="modal-next" class="btn" type="button" title="Next graph (Right Arrow)">&rarr;</button>
+                    <button id="modal-close" class="btn" type="button">Close</button>
+                </div>
+            </div>
+            <div id="modal-help" class="modal-help hidden"></div>
+            <img id="modal-img" alt="Zoomed metric graph">
+        </div>
+    </div>
+
+    <script>
+        (function () {
+            var VALID_TFS = ["1h", "24h", "7d", "30d", "1y"];
+            var STALE_THRESHOLD_SEC = 180;
+            var currentTf = getInitialTf();
+            var manifestData = null;
+            var graphOrder = [];
+            var cardsById = {};
+            var modalIndex = -1;
+            var refreshTimer = null;
+
+            var bannerEl = document.getElementById("banner");
+            var updatedEl = document.getElementById("updated-at");
+            var stalePillEl = document.getElementById("stale-pill");
+            var gridOpenresty = document.getElementById("grid-openresty");
+            var gridMailproxy = document.getElementById("grid-mailproxy");
+            var autoRefreshEl = document.getElementById("auto-refresh");
+            var refreshBtn = document.getElementById("refresh-btn");
+            var modalEl = document.getElementById("modal");
+            var modalImg = document.getElementById("modal-img");
+            var modalTitle = document.getElementById("modal-title");
+            var modalHelp = document.getElementById("modal-help");
+            var modalPrev = document.getElementById("modal-prev");
+            var modalNext = document.getElementById("modal-next");
+            var modalClose = document.getElementById("modal-close");
+
+            function getInitialTf() {
+                var h = (window.location.hash || "").replace(/^#/, "");
+                return VALID_TFS.indexOf(h) !== -1 ? h : "24h";
+            }
+
+            function setActiveTfButtons(tf) {
+                var btns = document.querySelectorAll(".tf-btn");
+                for (var i = 0; i < btns.length; i++) {
+                    var active = btns[i].getAttribute("data-tf") === tf;
+                    btns[i].classList.toggle("active", active);
+                    btns[i].setAttribute("aria-selected", active ? "true" : "false");
+                }
+            }
+
+            function formatAge(ageSec) {
+                if (ageSec < 0) ageSec = 0;
+                if (ageSec < 60) return ageSec + "s ago";
+                var mins = Math.floor(ageSec / 60);
+                if (mins < 60) return mins + "m ago";
+                var hrs = Math.floor(mins / 60);
+                return hrs + "h " + (mins % 60) + "m ago";
+            }
+
+            function preloadAndSwap(imgEl, nextSrc) {
+                var loader = new Image();
+                loader.onload = function () {
+                    imgEl.src = nextSrc;
+                };
+                loader.onerror = function () {
+                    imgEl.src = nextSrc;
+                };
+                loader.src = nextSrc;
+            }
+
+            function updateStatusPill(elId, name, statusObj) {
+                var el = document.getElementById(elId);
+                if (!el) return;
+                el.classList.remove("ok", "err");
+                el.textContent = "";
+                var dot = document.createElement("span");
+                dot.className = "dot";
+                el.appendChild(dot);
+                if (!statusObj) {
+                    el.appendChild(document.createTextNode(name + ": disabled"));
+                } else if (statusObj.ok) {
+                    el.classList.add("ok");
+                    el.appendChild(document.createTextNode(name + ": OK (" + statusObj.samples + ")"));
+                } else {
+                    el.classList.add("err");
+                    el.appendChild(document.createTextNode(name + ": ERROR"));
+                    el.title = statusObj.error || "Scrape failed";
+                }
+            }
+
+            function updateKpis(summary) {
+                if (!summary) return;
+                document.getElementById("kpi-imap").textContent = String(summary.imap_active ?? "--");
+                document.getElementById("kpi-smtp").textContent = String(summary.smtp_active ?? "--");
+
+                var beEl = document.getElementById("kpi-backends");
+                beEl.classList.remove("ok", "warn");
+                if (summary.backends_total > 0) {
+                    beEl.textContent = summary.backends_up + " / " + summary.backends_total;
+                    beEl.classList.add(summary.backends_up === summary.backends_total ? "ok" : "warn");
+                } else {
+                    beEl.textContent = "--";
+                }
+
+                var mailTip = document.getElementById("tip-mail-backends");
+                if (mailTip) {
+                    var list = summary.mail_backends || [];
+                    if (list.length > 0) {
+                        var lines = ["Exchange IMAP/SMTP backends (mailproxy_backend_up):"];
+                        list.forEach(function (b) {
+                            lines.push("• " + b.pool + ": " + b.backend + " — " + (b.up ? "UP" : "DOWN"));
+                        });
+                        mailTip.textContent = lines.join("\n");
+                    } else {
+                        mailTip.textContent = "Health of Exchange IMAP and SMTP backends from mailproxy_backend_up.";
+                    }
+                }
+
+                var cacheEl = document.getElementById("kpi-cache");
+                cacheEl.textContent = summary.auth_cache_hit_pct !== null && summary.auth_cache_hit_pct !== undefined
+                    ? summary.auth_cache_hit_pct.toFixed(1) + "%"
+                    : "--";
+            }
+
+            function loadWebmailUpstreamStatus() {
+                fetch("/status?t=" + Date.now(), { cache: "no-store" })
+                    .then(function (resp) {
+                        if (!resp.ok) throw new Error("HTTP " + resp.status);
+                        return resp.text();
+                    })
+                    .then(function (text) {
+                        var peers = [];
+                        var lines = text.split(/\r?\n/);
+                        var inExchangeUpstream = false;
+                        for (var i = 0; i < lines.length; i++) {
+                            var u = lines[i].match(/^Upstream\s+(\S+)/);
+                            if (u) {
+                                inExchangeUpstream = (u[1] === "exchange_upstream");
+                                continue;
+                            }
+                            if (!inExchangeUpstream) continue;
+                            var m = lines[i].match(/^\s+(\S+)\s+(UP|DOWN)\b/i);
+                            if (m) {
+                                peers.push({ host: m[1], up: m[2].toUpperCase() === "UP" });
+                            }
+                        }
+                        var el = document.getElementById("kpi-webmail-backends");
+                        var tip = document.getElementById("tip-webmail-backends");
+                        el.classList.remove("ok", "warn");
+                        if (peers.length > 0) {
+                            var upCount = peers.filter(function (p) { return p.up; }).length;
+                            el.textContent = upCount + " / " + peers.length;
+                            el.classList.add(upCount === peers.length ? "ok" : "warn");
+                            var tipLines = ["OpenResty exchange_upstream peers (live /status):"];
+                            peers.forEach(function (p) {
+                                tipLines.push("• " + p.host + " — " + (p.up ? "UP" : "DOWN"));
+                            });
+                            tip.textContent = tipLines.join("\n");
+                        } else {
+                            el.textContent = "--";
+                        }
+                    })
+                    .catch(function () {
+                        var el = document.getElementById("kpi-webmail-backends");
+                        el.textContent = "--";
+                        el.classList.remove("ok", "warn");
+                    });
+            }
+
+            function graphUrl(graphId, fmt, cacheBust) {
+                return "graphs/" + encodeURIComponent(currentTf) + "/" + encodeURIComponent(graphId) + "." + encodeURIComponent(fmt) + "?t=" + cacheBust;
+            }
+
+            function openModalAt(idx) {
+                if (!graphOrder.length) return;
+                modalIndex = ((idx % graphOrder.length) + graphOrder.length) % graphOrder.length;
+                var g = graphOrder[modalIndex];
+                var fmt = (manifestData && manifestData.format) || "svg";
+                modalTitle.textContent = g.title + " (" + currentTf + ")";
+                if (g.help) {
+                    modalHelp.textContent = g.help;
+                    modalHelp.classList.remove("hidden");
+                } else {
+                    modalHelp.classList.add("hidden");
+                }
+                preloadAndSwap(modalImg, graphUrl(g.id, fmt, Date.now()));
+                modalEl.classList.remove("hidden");
+            }
+
+            function ensureCardsBuilt(manifest) {
+                var graphs = manifest.graphs || [];
+                var sameOrder = graphOrder.length === graphs.length && graphs.every(function (g, i) {
+                    return graphOrder[i] && graphOrder[i].id === g.id;
+                });
+                graphOrder = graphs.slice();
+                if (sameOrder) return;
+
+                cardsById = {};
+                gridOpenresty.textContent = "";
+                gridMailproxy.textContent = "";
+
+                graphs.forEach(function (g, index) {
+                    var card = document.createElement("article");
+                    card.className = "graph-card";
+
+                    var head = document.createElement("div");
+                    head.className = "graph-card-head";
+                    var h3 = document.createElement("h3");
+                    h3.textContent = g.title;
+                    head.appendChild(h3);
+
+                    if (g.help || g.description) {
+                        var badge = document.createElement("span");
+                        badge.className = "info-badge";
+                        badge.setAttribute("tabindex", "0");
+                        badge.setAttribute("aria-label", g.title + " info");
+                        badge.appendChild(document.createTextNode("?"));
+                        var tip = document.createElement("span");
+                        tip.className = "info-tip";
+                        tip.textContent = g.help || g.description;
+                        badge.appendChild(tip);
+                        head.appendChild(badge);
+                    }
+                    card.appendChild(head);
+
+                    var desc = document.createElement("p");
+                    desc.className = "graph-desc";
+                    desc.textContent = g.description || "";
+                    card.appendChild(desc);
+
+                    var wrap = document.createElement("div");
+                    wrap.className = "graph-img-wrap";
+                    var img = document.createElement("img");
+                    img.alt = g.title;
+                    wrap.appendChild(img);
+                    wrap.addEventListener("click", function () {
+                        openModalAt(index);
+                    });
+                    card.appendChild(wrap);
+
+                    cardsById[g.id] = { img: img, graph: g };
+                    if (g.section === "mailproxy") {
+                        gridMailproxy.appendChild(card);
+                    } else {
+                        gridOpenresty.appendChild(card);
+                    }
+                });
+            }
+
+            function refreshGraphImages(manifest) {
+                var fmt = manifest.format || "svg";
+                var cacheBust = Date.now();
+                ensureCardsBuilt(manifest);
+
+                (manifest.graphs || []).forEach(function (g) {
+                    var entry = cardsById[g.id];
+                    if (!entry) return;
+                    var nextSrc = graphUrl(g.id, fmt, cacheBust);
+                    if (!entry.img.getAttribute("src")) {
+                        entry.img.src = nextSrc;
+                    } else {
+                        preloadAndSwap(entry.img, nextSrc);
+                    }
+                });
+
+                if (!modalEl.classList.contains("hidden") && modalIndex >= 0) {
+                    openModalAt(modalIndex);
+                }
+            }
+
+            function loadDashboard() {
+                loadWebmailUpstreamStatus();
+                fetch("graphs/manifest.json?t=" + Date.now(), { cache: "no-store" })
+                    .then(function (resp) {
+                        if (!resp.ok) {
+                            throw new Error("HTTP " + resp.status);
+                        }
+                        return resp.json();
+                    })
+                    .then(function (data) {
+                        manifestData = data;
+                        var isStale = false;
+                        if (data.updated_at) {
+                            var dt = new Date(data.updated_at);
+                            if (!isNaN(dt.getTime())) {
+                                var ageSec = Math.floor((Date.now() - dt.getTime()) / 1000);
+                                updatedEl.textContent = "Updated: " + dt.toLocaleTimeString() + " (" + formatAge(ageSec) + ")";
+                                isStale = ageSec > STALE_THRESHOLD_SEC;
+                                if (isStale) {
+                                    bannerEl.textContent = "Collector data is stale (last updated " + formatAge(ageSec) + "). Check the msxproxy-metrics / metrics-rrd service.";
+                                    bannerEl.classList.remove("hidden");
+                                }
+                            } else {
+                                updatedEl.textContent = "Updated: " + data.updated_at;
+                            }
+                        }
+                        stalePillEl.classList.toggle("hidden", !isStale);
+                        if (!isStale) {
+                            bannerEl.classList.add("hidden");
+                        }
+
+                        var st = data.scrape_status || {};
+                        updateStatusPill("status-openresty", "OpenResty", st.openresty);
+                        updateStatusPill("status-mailproxy", "Mailproxy", st.mailproxy);
+                        updateKpis(data.summary);
+                        refreshGraphImages(data);
+                    })
+                    .catch(function (err) {
+                        updatedEl.textContent = "Waiting for collector...";
+                        stalePillEl.classList.add("hidden");
+                        bannerEl.textContent = "Could not load graphs/manifest.json (" + err.message + "). Ensure the msxproxy-metrics (metrics-rrd) collector service is running.";
+                        bannerEl.classList.remove("hidden");
+                    });
+            }
+
+            function switchTimeframe(tf) {
+                if (VALID_TFS.indexOf(tf) === -1 || tf === currentTf) return;
+                currentTf = tf;
+                window.location.hash = tf;
+                setActiveTfButtons(tf);
+                if (manifestData) {
+                    refreshGraphImages(manifestData);
+                } else {
+                    loadDashboard();
+                }
+            }
+
+            function scheduleRefresh() {
+                if (refreshTimer) {
+                    clearInterval(refreshTimer);
+                    refreshTimer = null;
+                }
+                if (autoRefreshEl.checked) {
+                    refreshTimer = setInterval(loadDashboard, 60000);
+                }
+            }
+
+            document.getElementById("tf-group").addEventListener("click", function (ev) {
+                var btn = ev.target.closest(".tf-btn");
+                if (btn) switchTimeframe(btn.getAttribute("data-tf"));
+            });
+            document.getElementById("modal-tf-group").addEventListener("click", function (ev) {
+                var btn = ev.target.closest(".tf-btn");
+                if (btn) switchTimeframe(btn.getAttribute("data-tf"));
+            });
+
+            refreshBtn.addEventListener("click", loadDashboard);
+            autoRefreshEl.addEventListener("change", scheduleRefresh);
+
+            modalPrev.addEventListener("click", function () { openModalAt(modalIndex - 1); });
+            modalNext.addEventListener("click", function () { openModalAt(modalIndex + 1); });
+            modalClose.addEventListener("click", function () {
+                modalEl.classList.add("hidden");
+            });
+            modalEl.addEventListener("click", function (ev) {
+                if (ev.target === modalEl) {
+                    modalEl.classList.add("hidden");
+                }
+            });
+            document.addEventListener("keydown", function (ev) {
+                if (modalEl.classList.contains("hidden")) return;
+                if (ev.key === "Escape") {
+                    modalEl.classList.add("hidden");
+                } else if (ev.key === "ArrowLeft") {
+                    openModalAt(modalIndex - 1);
+                } else if (ev.key === "ArrowRight") {
+                    openModalAt(modalIndex + 1);
+                }
+            });
+
+            setActiveTfButtons(currentTf);
+            loadDashboard();
+            scheduleRefresh();
+        })();
+    </script>
+</body>
+</html>

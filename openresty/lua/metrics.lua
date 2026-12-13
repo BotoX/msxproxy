@@ -20,6 +20,7 @@ local HELP = {
     msxproxy_auth_total             = { type = "counter", help = "Total authentication requests handled by OpenResty." },
     msxproxy_auth_cache_total       = { type = "counter", help = "Encrypted Basic auth cache lookups." },
     msxproxy_ratelimit_bans_total   = { type = "counter", help = "Total IP bans triggered by the OpenResty rate limiter." },
+    msxproxy_nginx_ratelimit_total  = { type = "counter", help = "Total nginx limit_req and limit_conn non-PASSED events." },
     msxproxy_crowdsec_blocks_total  = { type = "counter", help = "Total CrowdSec ban/CAPTCHA responses received from Keycloak." },
     msxproxy_s4u2api_requests_total = { type = "counter", help = "Total Kerberos impersonation requests sent to s4u2api." },
     msxproxy_owa_slo_total          = { type = "counter", help = "Total OWA OIDC Back-Channel Logout requests handled." },
