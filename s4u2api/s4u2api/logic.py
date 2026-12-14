@@ -1,12 +1,12 @@
 import asyncio
+import base64
 import hashlib
 import hmac
-import gssapi
-import time
 import logging
-import base64
-import traceback
-from functools import partial
+import time
+from typing import Any
+
+import gssapi
 import redis.asyncio as redis
 
 from . import kerberos
@@ -18,6 +18,8 @@ from .config import (
 )
 
 logger = logging.getLogger(__name__)
+
+SLOW_OP_THRESHOLD = 2.0  # seconds; log a warning when JWT or Kerberos step is slow
 
 
 # Create a single connection pool per worker process
@@ -78,20 +80,14 @@ async def get_principal_cached(jwt_str: str, oidc_client: auth.KeycloakOIDCClien
             try:
                 # Leader Logic: Verify JWT
                 try:
-                    loop = asyncio.get_running_loop()
-                    claims = await loop.run_in_executor(None,
-                        partial(oidc_client.verify,
-                            token=jwt_str
-                        )
-                    )
+                    claims = await asyncio.to_thread(oidc_client.verify, jwt_str)
                     principal = auth.claims2principal(claims)
 
                     exp = int(claims.get('exp', time.time() + 300))
                     ttl = max(1, exp - int(time.time()))
                 except Exception as e:
                     logger.warning('JWT Verification failed for %s: %s', jwt_hash, e)
-                    logger.debug('Failed JWT (%s): %s', jwt_hash, jwt_str)
-                    traceback.print_exc()
+                    logger.debug('Failed JWT (%s): %s', jwt_hash, jwt_str, exc_info=True)
                     principal = f'ERROR: {e}'
                     ttl = 60
 
@@ -129,14 +125,16 @@ async def get_principal_cached(jwt_str: str, oidc_client: auth.KeycloakOIDCClien
                                 return True
 
                     await asyncio.wait_for(wait_for_ready(), timeout=1.0)
-                except (asyncio.TimeoutError, Exception):
+                except Exception:
                     logger.debug('Follower timed out or lost connection, retrying...')
                     continue
                 finally:
                     await pubsub.unsubscribe(channel_key)
 
 
-async def client_message(msg: dict[str, any], ctx: gssapi.SecurityContext|None, peername: str) -> dict[str, any]:
+async def client_message(
+    msg: dict[str, Any], ctx: gssapi.SecurityContext | None, peername: Any
+) -> tuple[dict[str, Any], gssapi.SecurityContext | None]:
     want_ctx: bool = msg.get('ctx', False)
     step: str = msg.get('step', None)
 
@@ -154,7 +152,9 @@ async def client_message(msg: dict[str, any], ctx: gssapi.SecurityContext|None, 
         if not fullspn:
             raise ValueError('Invalid spn')
 
+        t0 = time.monotonic()
         principal = await get_principal_cached(jwt, auth.oidc)
+        t_jwt = time.monotonic() - t0
         if principal.startswith('ERROR:'):
             raise ValueError(principal)
 
@@ -162,7 +162,15 @@ async def client_message(msg: dict[str, any], ctx: gssapi.SecurityContext|None, 
             raise ValueError(f'upn missmatch: "{upn}" != "{principal}"')
 
         logger.info(f'[{peername}] Impersonating {upn} for {spn}')
+        t1 = time.monotonic()
         ctx, token = await kerberos.kerb_proxy.create_context(principal, fullspn)
+        t_krb = time.monotonic() - t1
+
+        if t_jwt >= SLOW_OP_THRESHOLD or t_krb >= SLOW_OP_THRESHOLD:
+            logger.warning(
+                '[%s] Slow impersonation for %s (%s): jwt=%.2fs, krb=%.2fs',
+                peername, upn, spn, t_jwt, t_krb
+            )
 
     res = {
         'token': base64.b64encode(token).decode() if token else None,

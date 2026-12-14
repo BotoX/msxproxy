@@ -1,8 +1,9 @@
 """
-Pure-Python MIT Kerberos FILE: credential cache (ccache v3/v4) reader.
+Pure-Python MIT Kerberos FILE: credential cache (ccache v3/v4) reader and filter.
 
 Parses big-endian ccache files (versions 0x0503 and 0x0504) to inspect cached
-service ticket expiration times without requiring the `krb5` C extension.
+service ticket expiration times and strip `refresh_time` config entries without
+requiring the `krb5` C extension.
 """
 from collections.abc import Iterator
 from pathlib import Path
@@ -10,6 +11,14 @@ import struct
 
 CCACHE_V3 = 0x0503
 CCACHE_V4 = 0x0504
+_REFRESH_TIME_CONF = "krb5_ccache_conf_data/refresh_time@X-CACHECONF:"
+_REFRESH_TIME_PREFIX = "krb5_ccache_conf_data/refresh_time/"
+
+
+def _is_refresh_time_config(server: str) -> bool:
+    return server == _REFRESH_TIME_CONF or (
+        server.startswith(_REFRESH_TIME_PREFIX) and server.endswith("@X-CACHECONF:")
+    )
 
 
 class _Cursor:
@@ -61,10 +70,10 @@ class _Cursor:
         return f"{'/'.join(components)}@{realm}"
 
 
-def iter_ccache_tickets(data: bytes) -> Iterator[tuple[str, str, int]]:
+def _parse_ccache(data: bytes) -> tuple[int, list[tuple[int, int, str, str, int]]]:
     """
-    Yield `(client_principal, server_principal, endtime)` for each credential
-    record in a MIT Kerberos FILE: ccache (version 3 or 4).
+    Parse a MIT Kerberos FILE: ccache (v3/v4) and return `(header_end, records)`
+    where each record is `(start_offset, end_offset, client, server, endtime)`.
     """
     cur = _Cursor(data)
     version = cur.u16()
@@ -77,8 +86,11 @@ def iter_ccache_tickets(data: bytes) -> Iterator[tuple[str, str, int]]:
 
     # Default principal
     cur.read_principal()
+    header_end = cur.pos
 
+    records: list[tuple[int, int, str, str, int]] = []
     while not cur.eof():
+        rec_start = cur.pos
         client = cur.read_principal()
         server = cur.read_principal()
 
@@ -114,7 +126,41 @@ def iter_ccache_tickets(data: bytes) -> Iterator[tuple[str, str, int]]:
         cur.counted_bytes()
         cur.counted_bytes()
 
+        records.append((rec_start, cur.pos, client, server, endtime))
+
+    return header_end, records
+
+
+def iter_ccache_tickets(data: bytes) -> Iterator[tuple[str, str, int]]:
+    """
+    Yield `(client_principal, server_principal, endtime)` for each credential
+    record in a MIT Kerberos FILE: ccache (version 3 or 4).
+    """
+    _, records = _parse_ccache(data)
+    for _start, _end, client, server, endtime in records:
         yield client, server, endtime
+
+
+def strip_refresh_time(data: bytes) -> tuple[bytes, bool]:
+    """
+    Remove MIT Kerberos `refresh_time` X-CACHECONF config entries from a raw
+    ccache byte buffer while preserving all other records verbatim.
+
+    Impersonated S4U2Self/S4U2Proxy user ccaches must not carry `refresh_time`,
+    otherwise `libkrb5` repeatedly attempts `krb5_get_init_creds_keytab()` for
+    the end user once `now >= refresh_time`.
+    """
+    header_end, records = _parse_ccache(data)
+    removed = False
+    chunks = [data[:header_end]]
+    for start, end, _client, server, _endtime in records:
+        if _is_refresh_time_config(server):
+            removed = True
+            continue
+        chunks.append(data[start:end])
+    if not removed:
+        return data, False
+    return b"".join(chunks), True
 
 
 def get_ticket_endtime(ccache_path: str | Path, spn: str) -> int | None:
@@ -127,8 +173,7 @@ def get_ticket_endtime(ccache_path: str | Path, spn: str) -> int | None:
     except FileNotFoundError:
         return None
 
-    best_endtime: int | None = None
-    for _client, server, endtime in iter_ccache_tickets(data):
-        if server == spn and (best_endtime is None or endtime > best_endtime):
-            best_endtime = endtime
-    return best_endtime
+    return max(
+        (endtime for _client, server, endtime in iter_ccache_tickets(data) if server == spn),
+        default=None,
+    )

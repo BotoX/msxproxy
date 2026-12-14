@@ -495,3 +495,232 @@ def test_s4u2api_jwt_verify_leeway():
         issuer="https://login.example/realms/test",
         leeway=45,
     )
+
+
+def test_client_connected_handles_connection_reset_on_drain(caplog):
+    from s4u2api import __main__ as s4u_main
+
+    async def run():
+        reader = MagicMock()
+        reader.at_eof.side_effect = [False, True]
+        writer = MagicMock()
+        writer.get_extra_info.return_value = ("127.0.0.1", 54321)
+        writer.drain = AsyncMock(side_effect=ConnectionResetError(104, "Connection reset by peer"))
+        writer.wait_closed = AsyncMock(side_effect=ConnectionResetError(104, "Connection reset by peer"))
+
+        with patch.object(aionetstrings, "read_dict", AsyncMock(return_value={"spn": "http", "upn": "a@B", "jwt": "t"})), \
+             patch.object(logic, "client_message", AsyncMock(return_value=({"token": "ok", "complete": True}, None))), \
+             caplog.at_level("WARNING", logger="s4u2api.__main__"):
+            await s4u_main.client_connected(reader, writer)
+
+        writer.close.assert_called_once()
+        assert any("Client disconnected before response could be sent" in rec.message for rec in caplog.records)
+
+    asyncio.run(run())
+
+
+def test_client_message_logs_slow_impersonation(caplog):
+    async def run():
+        ctx = MagicMock(complete=True)
+
+        async def slow_create_context(principal, fullspn):
+            await asyncio.sleep(0.05)
+            return ctx, b"tok"
+
+        with patch.object(logic, "SLOW_OP_THRESHOLD", 0.02), \
+             patch.object(logic, "get_principal_cached", AsyncMock(return_value="alice@EXAMPLE.COM")), \
+             patch.object(logic.kerberos.kerb_proxy, "create_context", side_effect=slow_create_context), \
+             caplog.at_level("WARNING", logger="s4u2api.logic"):
+            res, out_ctx = await logic.client_message(
+                {"spn": "http", "upn": "alice@EXAMPLE.COM", "jwt": "tok"}, None, "127.0.0.1"
+            )
+
+        assert res["complete"] is True and out_ctx is None
+        assert any(
+            "Slow impersonation for alice@EXAMPLE.COM (http): jwt=" in rec.message
+            and "krb=" in rec.message
+            for rec in caplog.records
+        )
+
+    asyncio.run(run())
+
+
+def test_kerberos_create_context_logs_phase_breakdown(tmp_path, caplog):
+    import time as _time
+
+    async def run():
+        kp = kerberos.KerberosProxy("FILE:/tmp/fake.keytab", "svc@EXAMPLE.COM", str(tmp_path))
+        fake_proxy_creds = MagicMock()
+        fake_user_creds = MagicMock()
+
+        def slow_impersonate(user_name):
+            _time.sleep(0.05)
+            return fake_user_creds
+
+        fake_proxy_creds.impersonate.side_effect = slow_impersonate
+
+        fake_ctx = MagicMock()
+        fake_ctx.step.return_value = b"nego-tok"
+
+        with patch.object(kerberos, "SLOW_OP_THRESHOLD", 0.02), \
+             patch.object(kp, "_krb5_get_creds", return_value=(None, None)), \
+             patch.object(kerberos.gssapi, "Credentials", side_effect=kerberos.gssapi.exceptions.GSSError("miss")), \
+             patch.object(kp, "get_proxy_creds", AsyncMock(return_value=fake_proxy_creds)), \
+             patch.object(kerberos.gssapi, "SecurityContext", return_value=fake_ctx), \
+             patch.object(kp, "_store_ccache_atomic"), \
+             caplog.at_level("WARNING", logger="s4u2api.kerberos"):
+            ctx, tok = await kp.create_context("26thorba@STUD.AD.UNI-GRAZ.AT", "http/email.uni-graz.at@PERS.AD.UNI-GRAZ.AT")
+
+        assert ctx is fake_ctx and tok == b"nego-tok"
+        assert any(
+            "Slow Kerberos context for 26thorba@STUD.AD.UNI-GRAZ.AT" in rec.message
+            and "lock=" in rec.message
+            and "proxy=" in rec.message
+            and "s4u2self=" in rec.message
+            and "s4u2proxy=" in rec.message
+            and "store=" in rec.message
+            for rec in caplog.records
+        )
+
+    asyncio.run(run())
+
+
+def test_ccache_strip_refresh_time_on_store(tmp_path):
+    import time as _time
+    from s4u2api.ccache import CCACHE_V4, iter_ccache_tickets, strip_refresh_time
+
+    spn = "http/email.uni-graz.at@PERS.AD.UNI-GRAZ.AT"
+    client = "bodruzic@PERS.AD.UNI-GRAZ.AT"
+    deltatime_hdr = struct.pack(">HHII", 1, 8, 0, 0)
+    future_exp = int(_time.time()) + 3600
+
+    raw = _build_ccache(
+        CCACHE_V4,
+        client,
+        [
+            (client, "krb5_ccache_conf_data/fast_avail/krbtgt@X-CACHECONF:", 0),
+            (client, "krb5_ccache_conf_data/refresh_time@X-CACHECONF:", 0),
+            (client, "krb5_ccache_conf_data/refresh_time@X-CACHECONF:", 0),
+            (client, spn, future_exp),
+        ],
+        header=deltatime_hdr,
+    )
+
+    cleaned, changed = strip_refresh_time(raw)
+    assert changed is True
+    servers = [s for _, s, _ in iter_ccache_tickets(cleaned)]
+    assert "krb5_ccache_conf_data/refresh_time@X-CACHECONF:" not in servers
+    assert "krb5_ccache_conf_data/fast_avail/krbtgt@X-CACHECONF:" in servers
+    assert spn in servers
+
+    # Idempotent on already-clean buffer
+    cleaned2, changed2 = strip_refresh_time(cleaned)
+    assert changed2 is False and cleaned2 == cleaned
+
+    # _store_ccache_atomic strips refresh_time before replacing the target file
+    kp = kerberos.KerberosProxy("FILE:/tmp/fake.keytab", "svc@PERS.AD.UNI-GRAZ.AT", str(tmp_path))
+    target = kp._upn_ccache_path(client)
+    creds = MagicMock()
+
+    def fake_store(usage, store, overwrite):
+        tmp_file = store["ccache"].removeprefix("FILE:")
+        with open(tmp_file, "wb") as f:
+            f.write(raw)
+
+    creds.store.side_effect = fake_store
+    kp._store_ccache_atomic(creds, target)
+
+    stored_servers = [s for _, s, _ in iter_ccache_tickets(open(target, "rb").read())]
+    assert "krb5_ccache_conf_data/refresh_time@X-CACHECONF:" not in stored_servers
+    assert spn in stored_servers
+
+    # Cross-verify stored ccache with MIT klist if installed
+    klist = shutil.which("klist")
+    if klist:
+        res = subprocess.run([klist, "-c", f"FILE:{target}"], capture_output=True, text=True)
+        assert res.returncode == 0, f"MIT klist rejected stripped ccache: {res.stderr}"
+
+
+def test_store_ccache_atomic_warns_on_unparseable_ccache(tmp_path, caplog):
+    kp = kerberos.KerberosProxy("FILE:/tmp/fake.keytab", "svc@EXAMPLE.COM", str(tmp_path))
+    target = str(tmp_path / "PERS_alice_12345678")
+    creds = MagicMock()
+
+    def fake_store(usage, store, overwrite):
+        with open(store["ccache"].removeprefix("FILE:"), "wb") as f:
+            f.write(b"NOT_A_VALID_CCACHE")
+
+    creds.store.side_effect = fake_store
+    with caplog.at_level("WARNING", logger="s4u2api.kerberos"):
+        kp._store_ccache_atomic(creds, target)
+
+    assert os.path.isfile(target)
+    assert any("Failed to strip refresh_time" in rec.message for rec in caplog.records)
+
+
+def test_expiring_spn_reimpersonates_while_missing_spn_reuses_user_creds(tmp_path):
+    import time as _time
+    from s4u2api.ccache import CCACHE_V4
+
+    spn_http = "http/email.uni-graz.at@PERS.AD.UNI-GRAZ.AT"
+    spn_imap = "imap/email.uni-graz.at@PERS.AD.UNI-GRAZ.AT"
+    client = "alice@PERS.AD.UNI-GRAZ.AT"
+
+    async def run():
+        kp = kerberos.KerberosProxy("FILE:/tmp/fake.keytab", "svc@PERS.AD.UNI-GRAZ.AT", str(tmp_path), min_lifetime=300)
+        cc_path = kp._upn_ccache_path(client)
+
+        # Case 1: SPN ticket is expiring (< 300s left) -> must NOT reuse existing user ccache
+        with open(cc_path, "wb") as f:
+            f.write(_build_ccache(CCACHE_V4, client, [(client, spn_http, int(_time.time()) + 60)]))
+
+        fake_proxy = MagicMock()
+        fake_fresh_user = MagicMock()
+        fake_proxy.impersonate.return_value = fake_fresh_user
+        fake_ctx = MagicMock()
+        fake_ctx.step.return_value = b"fresh-tok"
+
+        with patch.object(kp, "get_proxy_creds", AsyncMock(return_value=fake_proxy)) as mock_proxy, \
+             patch.object(kp, "_load_reusable_user_creds") as mock_reuse, \
+             patch.object(kerberos.gssapi, "SecurityContext", return_value=fake_ctx), \
+             patch.object(kp, "_store_ccache_atomic"):
+            ctx, tok = await kp.create_context(client, spn_http)
+
+        assert ctx is fake_ctx and tok == b"fresh-tok"
+        mock_reuse.assert_not_called()
+        mock_proxy.assert_awaited_once()
+        fake_proxy.impersonate.assert_called_once()
+
+        # Case 2: SPN is missing (only http cached, requesting imap) -> reuses valid existing user ccache
+        reused_creds = MagicMock(lifetime=3600)
+        with patch.object(kp, "get_proxy_creds", AsyncMock(return_value=fake_proxy)) as mock_proxy, \
+             patch.object(kerberos.gssapi, "Credentials", return_value=reused_creds), \
+             patch.object(kerberos.gssapi, "SecurityContext", return_value=fake_ctx), \
+             patch.object(kp, "_store_ccache_atomic"):
+            ctx, tok = await kp.create_context(client, spn_imap)
+
+        assert ctx is fake_ctx and tok == b"fresh-tok"
+        mock_proxy.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_get_proxy_creds_runs_off_event_loop(tmp_path):
+    import threading
+
+    async def run():
+        kp = kerberos.KerberosProxy("FILE:/tmp/fake.keytab", "svc@EXAMPLE.COM", str(tmp_path), min_lifetime=300)
+        main_tid = threading.get_ident()
+        call_tids = []
+
+        def fake_creds(**kwargs):
+            call_tids.append(threading.get_ident())
+            return MagicMock(lifetime=3600)
+
+        with patch.object(kerberos.gssapi, "Credentials", side_effect=fake_creds):
+            creds = await kp.get_proxy_creds()
+
+        assert creds.lifetime == 3600
+        assert call_tids and all(tid != main_tid for tid in call_tids)
+
+    asyncio.run(run())

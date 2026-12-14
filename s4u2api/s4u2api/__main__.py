@@ -9,7 +9,6 @@ import contextlib
 import multiprocessing
 import signal
 import pathlib
-import traceback
 
 from . import aionetstrings
 from . import auth
@@ -34,25 +33,30 @@ async def client_connected(reader: asyncio.StreamReader, writer: asyncio.StreamW
                 )
                 if req is None:  # EOF / disconnect
                     break
-            except asyncio.TimeoutError:
-                break
-            except asyncio.IncompleteReadError:
+            except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError):
                 break
             except (ValueError, UnicodeDecodeError) as e:
-                traceback.print_exc()
+                logger.warning('[%s] Malformed request: %s', peername, e)
                 aionetstrings.write_dict(writer, {'error': str(e)})
-                await writer.drain()
+                with contextlib.suppress(ConnectionError):
+                    await writer.drain()
                 break
 
             try:
                 res, ctx = await logic.client_message(req, ctx, peername)
                 aionetstrings.write_dict(writer, res)
+            except ValueError as e:
+                logger.warning('[%s] Request rejected: %s', peername, e)
+                aionetstrings.write_dict(writer, {'error': str(e)})
             except Exception as e:
-                traceback.print_exc()
-                data = {'error': str(e)}
-                aionetstrings.write_dict(writer, data)
+                logger.exception('[%s] Unhandled error processing request', peername)
+                aionetstrings.write_dict(writer, {'error': str(e)})
 
-            await writer.drain()
+            try:
+                await writer.drain()
+            except ConnectionError as e:
+                logger.warning('[%s] Client disconnected before response could be sent: %s', peername, e)
+                break
 
     finally:
         writer.close()
@@ -68,7 +72,7 @@ async def _ccache_prune_loop(stop_event: asyncio.Event) -> None:
         except asyncio.TimeoutError:
             pass
         try:
-            removed = kerberos.kerb_proxy.prune_ccaches()
+            removed = await asyncio.to_thread(kerberos.kerb_proxy.prune_ccaches)
             if removed:
                 logger.info("Pruned %d expired Kerberos ccache file(s).", removed)
         except Exception as e:
@@ -97,7 +101,7 @@ async def run_server(sock, ssl_ctx, *, flush_on_start: bool = False):
             return
 
         try:
-            await loop.run_in_executor(None, auth.oidc.reload_from_config)
+            await asyncio.to_thread(auth.oidc.reload_from_config)
             logger.info("Reloaded OIDC settings and JWKS.")
         except Exception as e:
             logger.error("Hot reload failed to refresh OIDC/JWKS: %s (keeping previous JWKS)", e)
@@ -204,9 +208,10 @@ def main():
     if args.workers > 1:
         uvloop.run(logic.setup())
 
+        mp_ctx = multiprocessing.get_context("fork")
         processes = []
         for _ in range(args.workers):
-            p = multiprocessing.Process(target=worker, args=(sock, ssl_ctx))
+            p = mp_ctx.Process(target=worker, args=(sock, ssl_ctx))
             p.start()
             processes.append(p)
 

@@ -61,7 +61,7 @@ function _M.impersonate(upn, jwt)
     ngx.req.set_header("Authorization", "Negotiate " .. token)
     metrics.inc("msxproxy_s4u2api_requests_total", { result = "ok" })
 
-    sock:setkeepalive(60000)
+    sock:setkeepalive(50000)
     return
 end
 
