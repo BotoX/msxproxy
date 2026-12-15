@@ -1,4 +1,3 @@
-local is_pinned = ((ngx.var.ntlm_pinned_owa_upstream or "") ~= "")
 local resty_openidc = require("resty.openidc")
 local resty_jwt = require("resty.jwt")
 local s4u2api = require("s4u2api")
@@ -45,6 +44,11 @@ if ngx.var.uri == "/owa/slo-status" then
     return owaslo.handle_slo_status(opts, session_opts)
 end
 
+if ngx.var.uri == opts.logout_path then
+    ngx.var.ntlm_key = ""
+    ngx.header["Clear-Site-Data"] = '"cache", "cookies", "storage"'
+end
+
 local res, err, _, session = resty_openidc.authenticate(opts, nil, nil, session_opts)
 
 if err then
@@ -73,7 +77,9 @@ if not upn then
     return ngx.exit(500)
 end
 
-if is_pinned then
+ngx.var.ntlm_key = upn
+
+if (ngx.var.ntlm_pinned_owa_upstream or "") ~= "" then
     metrics.inc("msxproxy_auth_total", { method = "owa", result = "pinned" })
     ngx.req.set_header("Authorization", "")
 else

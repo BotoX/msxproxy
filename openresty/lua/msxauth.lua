@@ -67,8 +67,10 @@ local is_AutoDiscoverSVC = ((ngx.var.is_AutoDiscover or "") == "svc")
 
 local is_RPC = ((ngx.var.is_RPC or "") == "1")
 
--- Is the client connection NTLM pinned? (already authorized on TCP level)
-local is_pinned = ((ngx.var.ntlm_pinned_exchange_upstream or "") ~= "")
+-- Check if the client connection is NTLM-pinned to exchange_upstream for the current $ntlm_key
+local function is_exchange_pinned()
+    return (ngx.var.ntlm_pinned_exchange_upstream or "") ~= ""
+end
 
 local bearer_local = ((ngx.var.bearer_local or "") == "1")
 
@@ -91,6 +93,10 @@ end
 
 local function abort(status, auth, msg, failed)
     ngx.status = status
+
+    if status == 401 or status == 403 then
+        ngx.var.ntlm_key = ""
+    end
 
     ngx.log(ngx.ERR, "abort(" .. (status or "") .. "," .. (auth or "") .. "," .. (msg or "") .. ")")
 
@@ -228,19 +234,13 @@ end
 -- Authorization Header
 local auth_method, auth_payload = authorization.split_header(ngx.var.http_authorization)
 
--- Skip re-auth logic if we already have an NTLM-pinned upstream for this connection.
-if is_pinned then
-    if auth_method == "ntlm" or auth_method == "negotiate" then
-        if not is_trustedNetwork then
-            metrics.inc("msxproxy_auth_total", { method = "ntlm", result = "403" })
-            return abort(403, nil, "Legacy authentication not allowed from this network.")
-        end
-    else
-        -- Clear Authorization from client unless it's trusted NTLM or Negotiate
-        ngx.req.set_header("Authorization", "")
+-- Skip re-auth logic only for already-pinned trusted-network NTLM/Negotiate passthrough
+-- connections (unkeyed pins). Keyed pins (Basic/Bearer) are validated against $ntlm_key below.
+if is_trustedNetwork and (auth_method == nil or auth_method == "ntlm" or auth_method == "negotiate") then
+    if is_exchange_pinned() then
+        metrics.inc("msxproxy_auth_total", { method = "pinned", result = "ok" })
+        return
     end
-    metrics.inc("msxproxy_auth_total", { method = "pinned", result = "ok" })
-    return
 end
 
 -- Basic Auth = Mail Password
@@ -318,6 +318,13 @@ if auth_method == "bearer" then
         if not upn then
             metrics.inc("msxproxy_auth_total", { method = "bearer_local", result = "500" })
             return abort(500, nil, "Internal Server Error.\nkrb5_principal not found in claims.")
+        end
+
+        ngx.var.ntlm_key = "bearer:" .. upn
+        if is_exchange_pinned() then
+            ngx.req.set_header("Authorization", "")
+            metrics.inc("msxproxy_auth_total", { method = "pinned", result = "ok" })
+            return
         end
 
         s4u2api.impersonate(upn, access_token)
@@ -409,6 +416,14 @@ local enc_key, cache_key, err = enc_and_cache_keys(
 if not enc_key or not cache_key or err then
     ngx.log(ngx.ERR, "Failed to generate security keys: ", err)
     return abort(500, nil, "Internal Server Error.")
+end
+
+-- Bind NTLM upstream pin to this credential fingerprint; reuse if already pinned for same credentials
+ngx.var.ntlm_key = "basic:" .. cache_key
+if is_exchange_pinned() then
+    ngx.req.set_header("Authorization", "")
+    metrics.inc("msxproxy_auth_total", { method = "pinned", result = "ok" })
+    return
 end
 
 -- Create AES object using enc_key

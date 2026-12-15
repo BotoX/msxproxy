@@ -134,6 +134,44 @@ local function make_ngx(vars)
     local method = vars._method or "GET"
 
     local n
+    local ntlm_conn = vars._ntlm_conn -- optional stateful { pins = { [upstream] = key } }
+    local req_ntlm_key = nil
+    local req_has_ntlm_key = false
+    local var_proxy = setmetatable({}, {
+        __index = function(_, k)
+            if ntlm_conn then
+                local up = k:match("^ntlm_pinned_(.+)$")
+                if up then
+                    local pinned_key = ntlm_conn.pins[up]
+                    if pinned_key ~= nil and pinned_key == (req_ntlm_key or "") then
+                        return "42"
+                    end
+                    return ""
+                elseif k == "ntlm_key" then
+                    if req_has_ntlm_key then return req_ntlm_key or "" end
+                    return ""
+                end
+            end
+            return vars[k]
+        end,
+        __newindex = function(_, k, v)
+            if k == "ntlm_key" then
+                req_has_ntlm_key = true
+                req_ntlm_key = (v == nil) and "" or tostring(v)
+                vars[k] = req_ntlm_key
+                if ntlm_conn and req_ntlm_key == "" then
+                    for up, pk in pairs(ntlm_conn.pins) do
+                        if pk ~= "" then
+                            ntlm_conn.pins[up] = nil
+                        end
+                    end
+                end
+            else
+                vars[k] = v
+            end
+        end,
+    })
+
     n = {
         ERR = 4, WARN = 5, INFO = 7, ALERT = 2, CRIT = 2,
         HTTP_OK = 200, HTTP_NO_CONTENT = 204, HTTP_MOVED_TEMPORARILY = 302,
@@ -141,7 +179,7 @@ local function make_ngx(vars)
         HTTP_NOT_ALLOWED = 405, HTTP_INTERNAL_SERVER_ERROR = 500,
         HTTP_SERVICE_UNAVAILABLE = 503,
         status = 200,
-        var = vars,
+        var = var_proxy,
         ctx = {},
         arg = {},
         header = resp_headers,
@@ -183,6 +221,7 @@ local function make_ngx(vars)
                 redirect_target = redirect_target,
                 status = n.status,
                 ctx = n.ctx,
+                vars = vars,
                 resp_headers = resp_headers,
                 req_headers = req_headers,
                 cleared_req_headers = cleared_req_headers,
@@ -1046,6 +1085,138 @@ do
     check("owaslo rejects logout_token iat beyond config.oidc.leeway", st_bad.exited == 400)
 
     cfg.oidc.leeway = orig_leeway
+end
+
+-- ── 11. $ntlm_key identity-bound pinning (OWA + msxauth.lua) ─────────────────
+do
+    -- 11a. OWA: logout + re-login as a different user on a reused pinned socket
+    local owa_conn1 = { pins = {} }
+    local owa_conn2 = { pins = {} } -- second browser pooled keepalive socket
+
+    mock_owa_auth = function(opts)
+        if _G.ngx.var.uri == opts.logout_path then
+            return _G.ngx.redirect("https://login.uni-graz.at/logout", 302)
+        end
+        return { access_token = "owa.tok" }, nil, nil, nil
+    end
+
+    -- Edu user pins both pooled sockets
+    mock_jwt_loaded = { valid = true, payload = { krb5_principal = "99tested@STUD.AD.UNI-GRAZ.AT" } }
+    local st1, imp1 = run_script(owaauth_chunk, { uri = "/owa/", _ntlm_conn = owa_conn1 })
+    check("owaauth sets $ntlm_key to UPN and impersonates on unpinned socket",
+        st1.exited == nil and st1.vars.ntlm_key == "99tested@STUD.AD.UNI-GRAZ.AT"
+        and #imp1 == 1 and imp1[1].upn == "99tested@STUD.AD.UNI-GRAZ.AT")
+    owa_conn1.pins["owa_upstream"] = st1.vars.ntlm_key
+    owa_conn2.pins["owa_upstream"] = "99tested@STUD.AD.UNI-GRAZ.AT"
+
+    -- Same edu user reuses pinned socket
+    local st2, imp2 = run_script(owaauth_chunk, { uri = "/owa/service.svc", _ntlm_conn = owa_conn1 })
+    check("owaauth reuses pinned socket when $ntlm_key matches",
+        st2.exited == nil and st2.req_headers["Authorization"] == "" and #imp2 == 0)
+
+    -- Logout on conn1 clears conn1's pin & sends Clear-Site-Data; conn2 stays pinned to edu
+    local st_lo, imp_lo = run_script(owaauth_chunk, { uri = "/owa/logout", _ntlm_conn = owa_conn1 })
+    check("owaauth /owa/logout clears $ntlm_key (detaches pin) and sends Clear-Site-Data",
+        st_lo.exited == 302
+        and st_lo.resp_headers["Clear-Site-Data"] == '"cache", "cookies", "storage"'
+        and owa_conn1.pins["owa_upstream"] == nil
+        and #imp_lo == 0)
+
+    -- Normal user logs in and reuses conn2 (still pinned to edu!): MUST re-impersonate!
+    mock_jwt_loaded = { valid = true, payload = { krb5_principal = "bodruzic@PERS.AD.UNI-GRAZ.AT" } }
+    local st_sw, imp_sw = run_script(owaauth_chunk, { uri = "/owa/", _ntlm_conn = owa_conn2 })
+    check("owaauth switches user on reused pinned socket instead of inheriting previous user",
+        st_sw.exited == nil
+        and st_sw.vars.ntlm_key == "bodruzic@PERS.AD.UNI-GRAZ.AT"
+        and #imp_sw == 1
+        and imp_sw[1].upn == "bodruzic@PERS.AD.UNI-GRAZ.AT")
+    owa_conn2.pins["owa_upstream"] = st_sw.vars.ntlm_key
+
+    -- Follow-up for normal user on conn2 now reuses the new pin
+    local st_sw2, imp_sw2 = run_script(owaauth_chunk, { uri = "/owa/service.svc", _ntlm_conn = owa_conn2 })
+    check("owaauth reuses newly pinned socket for switched user",
+        st_sw2.exited == nil and st_sw2.req_headers["Authorization"] == "" and #imp_sw2 == 0)
+
+    -- 11b. msxauth.lua: Basic credential switching & missing auth on pinned socket
+    _G._TEST_SHARED.auth_cache:_clear()
+    _G._TEST_SHARED.auth_failures:_clear()
+    kc_handler = function(cfg, u)
+        return { impersonate = { upn = u .. "@UNI.AT", jwt = "tok_" .. u, aud = cfg.audience, exp = fake_now + 600 } }
+    end
+
+    local ex_conn = { pins = {} }
+    local basic_a = "Basic " .. encode_base64("alice:MailPassA!")
+    local basic_b = "Basic " .. encode_base64("bob:MailPassB!")
+
+    local st_ba1, imp_ba1 = run_script(msxauth_chunk, {
+        remote_addr = "203.0.113.44",
+        http_authorization = basic_a,
+        _ntlm_conn = ex_conn,
+    })
+    check("msxauth Basic user A sets basic:$cache_key and impersonates",
+        st_ba1.exited == nil and st_ba1.vars.ntlm_key:sub(1, 6) == "basic:" and #imp_ba1 == 1 and imp_ba1[1].upn == "alice@UNI.AT")
+    ex_conn.pins["exchange_upstream"] = st_ba1.vars.ntlm_key
+
+    -- Repeat Basic user A reuses pin
+    local st_ba2, imp_ba2 = run_script(msxauth_chunk, {
+        remote_addr = "203.0.113.44",
+        http_authorization = basic_a,
+        _ntlm_conn = ex_conn,
+    })
+    check("msxauth Basic user A reuses pinned socket with stripped Authorization",
+        st_ba2.exited == nil and st_ba2.req_headers["Authorization"] == "" and #imp_ba2 == 0)
+
+    -- Basic user B on SAME socket must NOT reuse user A's pin
+    local st_bb, imp_bb = run_script(msxauth_chunk, {
+        remote_addr = "203.0.113.44",
+        http_authorization = basic_b,
+        _ntlm_conn = ex_conn,
+    })
+    check("msxauth Basic user B on same socket re-impersonates as bob",
+        st_bb.exited == nil and #imp_bb == 1 and imp_bb[1].upn == "bob@UNI.AT"
+        and st_bb.vars.ntlm_key ~= st_ba1.vars.ntlm_key)
+    ex_conn.pins["exchange_upstream"] = st_bb.vars.ntlm_key
+
+    -- Dropping Authorization header on a Basic-pinned socket MUST return 401 and detach pin
+    local st_drop, imp_drop = run_script(msxauth_chunk, {
+        remote_addr = "203.0.113.44",
+        _ntlm_conn = ex_conn,
+    })
+    check("msxauth missing Authorization on Basic-pinned socket returns 401 and detaches pin",
+        st_drop.exited == 401 and #imp_drop == 0 and ex_conn.pins["exchange_upstream"] == nil)
+
+    -- 11c. msxauth.lua: Keycloak Bearer switching on same socket
+    local br_conn = { pins = {} }
+    mock_jwt_loaded = { valid = true, payload = { iss = "https://login.uni-graz.at/auth/realms/UniGraz" } }
+    mock_bearer_verify = function() return { krb5_principal = "99tested@STUD.AD.UNI-GRAZ.AT" }, nil, "tok_edu" end
+    local st_br1, imp_br1 = run_script(msxauth_chunk, {
+        remote_addr = "203.0.113.44",
+        http_authorization = "Bearer tok_edu",
+        _ntlm_conn = br_conn,
+    })
+    check("msxauth Bearer edu sets bearer:$upn and impersonates",
+        st_br1.exited == nil and st_br1.vars.ntlm_key == "bearer:99tested@STUD.AD.UNI-GRAZ.AT" and #imp_br1 == 1)
+    br_conn.pins["exchange_upstream"] = st_br1.vars.ntlm_key
+
+    -- Same Bearer user reuses pin
+    local st_br2, imp_br2 = run_script(msxauth_chunk, {
+        remote_addr = "203.0.113.44",
+        http_authorization = "Bearer tok_edu",
+        _ntlm_conn = br_conn,
+    })
+    check("msxauth Bearer same user reuses pinned socket",
+        st_br2.exited == nil and st_br2.req_headers["Authorization"] == "" and #imp_br2 == 0)
+
+    -- Different Bearer user on SAME socket re-impersonates
+    mock_bearer_verify = function() return { krb5_principal = "bodruzic@PERS.AD.UNI-GRAZ.AT" }, nil, "tok_pers" end
+    local st_br3, imp_br3 = run_script(msxauth_chunk, {
+        remote_addr = "203.0.113.44",
+        http_authorization = "Bearer tok_pers",
+        _ntlm_conn = br_conn,
+    })
+    check("msxauth Bearer user switch on same socket re-impersonates",
+        st_br3.exited == nil and st_br3.vars.ntlm_key == "bearer:bodruzic@PERS.AD.UNI-GRAZ.AT"
+        and #imp_br3 == 1 and imp_br3[1].upn == "bodruzic@PERS.AD.UNI-GRAZ.AT")
 end
 
 print("\nALL " .. passed .. " OPENRESTY E2E TESTS PASSED!")

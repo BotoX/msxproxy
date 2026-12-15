@@ -253,6 +253,9 @@ function M.reject_revoked_session(session)
         end
     end
 
+    if ngx.var then
+        ngx.var.ntlm_key = ""
+    end
     ngx.header["Cache-Control"] = "no-store"
     ngx.header["Connection"]    = "close"
 
@@ -409,6 +412,9 @@ function M.handle_slo_status(opts, session_opts)
     local res, err, _, session = resty_openidc.authenticate(opts, nil, "deny", session_opts)
 
     if err or not res or not res.access_token then
+        if ngx.var then
+            ngx.var.ntlm_key = ""
+        end
         ngx.header["Connection"] = "close"
         return send_response(ngx.HTTP_UNAUTHORIZED, "unauthenticated")
     end
@@ -422,6 +428,9 @@ function M.handle_slo_status(opts, session_opts)
             if not ok then
                 ngx.log(ngx.WARN, "owaslo: session:destroy() failed in slo-status: ", tostring(derr))
             end
+        end
+        if ngx.var then
+            ngx.var.ntlm_key = ""
         end
         metrics.inc("msxproxy_auth_total", { method = "owa", result = "slo_revoked" })
         ngx.header["Connection"] = "close"
