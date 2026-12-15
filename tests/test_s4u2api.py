@@ -564,7 +564,7 @@ def test_kerberos_create_context_logs_phase_breakdown(tmp_path, caplog):
 
         with patch.object(kerberos, "SLOW_OP_THRESHOLD", 0.02), \
              patch.object(kp, "_krb5_get_creds", return_value=(None, None)), \
-             patch.object(kerberos.gssapi, "Credentials", side_effect=kerberos.gssapi.exceptions.GSSError("miss")), \
+             patch.object(kerberos.gssapi, "Credentials", side_effect=kerberos.gssapi.exceptions.GSSError(0, 0)), \
              patch.object(kp, "get_proxy_creds", AsyncMock(return_value=fake_proxy_creds)), \
              patch.object(kerberos.gssapi, "SecurityContext", return_value=fake_ctx), \
              patch.object(kp, "_store_ccache_atomic"), \

@@ -29,7 +29,10 @@ def _install_stub_if_missing(name: str, attrs: dict | None = None):
 
 if importlib.util.find_spec("gssapi") is None:
     gss_exc = types.ModuleType("gssapi.exceptions")
-    gss_exc.GSSError = type("GSSError", (Exception,), {})
+    class _GSSError(Exception):
+        def __init__(self, maj_code, min_code, *args, **kwargs):
+            super().__init__(maj_code, min_code, *args)
+    gss_exc.GSSError = _GSSError
     gss_raw = types.ModuleType("gssapi.raw")
     gss_raw_exc = types.ModuleType("gssapi.raw.exceptions")
     gss_raw_exc.ExpiredCredentialsError = type("ExpiredCredentialsError", (Exception,), {})
