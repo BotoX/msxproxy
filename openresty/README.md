@@ -112,7 +112,7 @@ flowchart TD
 | `lua/owaauth.lua` | OWA / ECP browser handler using `lua-resty-openidc` (Authorization Code + PKCE, encrypted server-side SHM sessions, `/owa/slo-status` dispatch, clean logout) |
 | `lua/owalogout.lua` | Streaming response filter rewriting OWA's `CloseWindowOnLogout` flag so clicking Sign Out navigates to `/owa/logout` |
 | `lua/owaslo.lua` | OIDC Back-Channel Logout 1.0 handler (`/owa/backchannel-logout`), `owa_revoked` shared-dict revocation store, `/owa/slo-status` check, and streaming `<script>` injector for `/owa/slo-watch.js` |
-| `lua/keycloak.lua` | Direct Grant (ROPC) HTTP client with `X-Forwarded-For` forwarding, ActiveSync `DeviceId`/`DeviceType` parameters, and CrowdSec block detection |
+| `lua/keycloak.lua` | Direct Grant (ROPC) HTTP client with `X-Forwarded-For` and `User-Agent` forwarding, ActiveSync `DeviceId`/`DeviceType` parameters, and CrowdSec block detection |
 | `lua/s4u2api.lua` | Keepalive TCP netstrings client requesting Kerberos Negotiate tokens from `s4u2api` |
 | `lua/authorization.lua` | `Authorization` header parser (Basic, Bearer, NTLM, Negotiate) |
 | `lua/ratelimit.lua` | Shared-dictionary per-IP exponential backoff rate limiter for failed Basic Auth attempts |

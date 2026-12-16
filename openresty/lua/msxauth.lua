@@ -495,13 +495,14 @@ end
 -- 4. Really not cached: validate credentials via Keycloak Direct Grant ONCE
 if not cached then
     metrics.inc("msxproxy_auth_cache_total", { result = "miss" })
-    local kc_opts = nil
+    local kc_opts = {}
+    if ua ~= "" then
+        kc_opts.user_agent = ua
+    end
     if is_activesync_enroll then
-        kc_opts = {
-            activesync_enroll = true,
-            device_id         = as_device_id,
-            device_type       = as_device_type,
-        }
+        kc_opts.activesync_enroll = true
+        kc_opts.device_id         = as_device_id
+        kc_opts.device_type       = as_device_type
     end
     api_obj = keycloak.authenticate_basic({
         discovery     = OIDC_LOCAL .. "/.well-known/openid-configuration",

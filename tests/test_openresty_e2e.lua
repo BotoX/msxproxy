@@ -1219,4 +1219,52 @@ do
         and #imp_br3 == 1 and imp_br3[1].upn == "bodruzic@PERS.AD.UNI-GRAZ.AT")
 end
 
+-- ── 12. Real User-Agent forwarding to Keycloak (Basic Auth ROPC only) ────────
+do
+    _G._TEST_SHARED.auth_cache:_clear()
+    _G._TEST_SHARED.auth_failures:_clear()
+
+    -- 12a. msxauth Basic -> passes real User-Agent to keycloak.authenticate_basic
+    local seen_kc_ua = nil
+    kc_handler = function(cfg, u, p, ip, trusted, opts)
+        seen_kc_ua = opts and opts.user_agent
+        return { impersonate = { upn = "alice@UNI.AT", jwt = "tok_ua", aud = cfg.audience, exp = fake_now + 600 } }
+    end
+    run_script(msxauth_chunk, {
+        remote_addr = "203.0.113.66",
+        http_authorization = "Basic " .. encode_base64("uauser:MailPass123"),
+        http_user_agent = "Apple-iPhone15C2/2106.80",
+    })
+    check("msxauth Basic forwards real User-Agent to keycloak.authenticate_basic",
+        seen_kc_ua == "Apple-iPhone15C2/2106.80")
+
+    -- 12b. Server-to-server OIDC calls (Bearer JWKS & OWA) keep OpenResty's own UA
+    local seen_bearer_decorator = "sentinel"
+    mock_jwt_loaded = { valid = true, payload = { iss = "https://login.uni-graz.at/auth/realms/UniGraz" } }
+    mock_bearer_verify = function(opts)
+        seen_bearer_decorator = opts.http_request_decorator
+        return { krb5_principal = "alice@UNI.AT" }, nil, "tok_ua"
+    end
+    run_script(msxauth_chunk, {
+        remote_addr = "203.0.113.66",
+        http_authorization = "Bearer tok_ua",
+        http_user_agent = "MacOutlook/16.84",
+    })
+    check("msxauth Bearer does not override server-to-server OIDC User-Agent",
+        seen_bearer_decorator == nil)
+
+    local seen_owa_decorator = "sentinel"
+    mock_owa_auth = function(opts)
+        seen_owa_decorator = opts.http_request_decorator
+        return { access_token = "owa.tok" }, nil, nil, nil
+    end
+    mock_jwt_loaded = { valid = true, payload = { krb5_principal = "alice@UNI.AT" } }
+    run_script(owaauth_chunk, {
+        ntlm_pinned_owa_upstream = "",
+        http_user_agent = "Mozilla/5.0 (X11; Linux x86_64) Firefox/135.0",
+    })
+    check("owaauth does not override server-to-server OIDC User-Agent",
+        seen_owa_decorator == nil)
+end
+
 print("\nALL " .. passed .. " OPENRESTY E2E TESTS PASSED!")

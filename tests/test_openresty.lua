@@ -113,6 +113,7 @@ package.loaded["cjson.safe"] = {
 -- Mock resty.http and resty.openidc for keycloak.lua tests
 local mock_http_res, mock_http_err
 local last_http_req_opts
+local last_discovery_opts
 local mock_discovery, mock_discovery_err
 local mock_jwt_claims, mock_jwt_err
 
@@ -130,6 +131,7 @@ package.loaded["resty.http"] = {
 
 package.loaded["resty.openidc"] = {
     get_discovery_doc = function(opts)
+        last_discovery_opts = opts
         if mock_discovery then
             opts.discovery = mock_discovery
         end
@@ -367,6 +369,32 @@ do
         and res_enroll.enroll.subject == "alice"
         and res_enroll.enroll.email == "alice@uni-graz.at"
         and res_enroll.enroll.name == "Alice Example")
+
+    -- 4j. User-Agent forwarding on ROPC POST only (explicit opts.user_agent, CRLF sanitization, ngx.var fallback, omission when empty)
+    mock_jwt_claims.acr = "mail-password"
+    keycloak.authenticate_basic(cfg, "alice", "pw", "203.0.113.1", false, {
+        user_agent = "Apple-iPhone15C2/2106.80",
+    })
+    check("keycloak forwards opts.user_agent to token endpoint without altering OIDC metadata calls",
+        last_http_req_opts.headers["User-Agent"] == "Apple-iPhone15C2/2106.80"
+        and last_discovery_opts.http_request_decorator == nil)
+
+    keycloak.authenticate_basic(cfg, "alice", "pw", "203.0.113.1", false, {
+        user_agent = "BadClient/1.0\r\nX-Injected: yes",
+    })
+    check("keycloak strips CR/LF from forwarded User-Agent",
+        last_http_req_opts.headers["User-Agent"] == "BadClient/1.0X-Injected: yes")
+
+    _G.ngx.var = { http_user_agent = "Mozilla/5.0 Thunderbird/128.0" }
+    keycloak.authenticate_basic(cfg, "alice", "pw", "203.0.113.1", false)
+    check("keycloak falls back to ngx.var.http_user_agent when opts.user_agent omitted",
+        last_http_req_opts.headers["User-Agent"] == "Mozilla/5.0 Thunderbird/128.0")
+
+    _G.ngx.var = { http_user_agent = "" }
+    keycloak.authenticate_basic(cfg, "alice", "pw", "203.0.113.1", false)
+    check("keycloak omits User-Agent header when client sent empty User-Agent",
+        last_http_req_opts.headers["User-Agent"] == nil)
+    _G.ngx.var = nil
 end
 
 -- ── 5. owalogout.lua ─────────────────────────────────────────────────────────

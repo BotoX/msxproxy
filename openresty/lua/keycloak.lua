@@ -14,8 +14,20 @@ local ngx           = ngx
 local tostring      = tostring
 local type          = type
 local string_find   = string.find
+local string_gsub   = string.gsub
 local string_lower  = string.lower
 local string_sub    = string.sub
+
+local function sanitize_user_agent(ua)
+    if type(ua) ~= "string" then
+        return nil
+    end
+    ua = string_gsub(ua, "[\r\n]", "")
+    if ua == "" then
+        return nil
+    end
+    return ua
+end
 
 local function aud_matches(aud, expected)
     if type(aud) == "string" then
@@ -55,6 +67,7 @@ end
 --   activesync_enroll boolean     Allow deviceId ACR and return { enroll = ... } on unenrolled devices
 --   device_id         string|nil  ActiveSync DeviceId query parameter
 --   device_type       string|nil  ActiveSync DeviceType query parameter
+--   user_agent        string|nil  Client User-Agent header to forward to Keycloak (defaults to ngx.var.http_user_agent)
 --
 -- Returns:
 --   result table: { impersonate = { upn, jwt, aud, exp } }
@@ -63,6 +76,12 @@ end
 function _M.authenticate_basic(cfg, username, password, user_ip, is_trusted_network, opts)
     opts = opts or {}
     local activesync_enroll = (opts.activesync_enroll == true)
+
+    local raw_ua = opts.user_agent
+    if raw_ua == nil and ngx.var then
+        raw_ua = ngx.var.http_user_agent
+    end
+    local user_agent = sanitize_user_agent(raw_ua)
 
     local oidc_opts = {
         discovery = cfg.discovery,
@@ -100,13 +119,18 @@ function _M.authenticate_basic(cfg, username, password, user_ip, is_trusted_netw
     local httpc = resty_http.new()
     httpc:set_timeout(cfg.timeout or 5000)
 
+    local headers = {
+        ["Content-Type"]    = "application/x-www-form-urlencoded",
+        ["X-Forwarded-For"] = user_ip,
+    }
+    if user_agent then
+        headers["User-Agent"] = user_agent
+    end
+
     local res, req_err = httpc:request_uri(discovery.token_endpoint, {
         method  = "POST",
         body    = ngx.encode_args(form),
-        headers = {
-            ["Content-Type"]    = "application/x-www-form-urlencoded",
-            ["X-Forwarded-For"] = user_ip,
-        },
+        headers = headers,
         ssl_verify = true,
     })
 
